@@ -1,3 +1,5 @@
 -keep class com.streamx.lite.model.** { *; }
+-keep class androidx.media3.decoder.ffmpeg.** { *; }
+-dontwarn androidx.media3.decoder.ffmpeg.**
 -dontwarn okhttp3.**
 -dontwarn okio.**

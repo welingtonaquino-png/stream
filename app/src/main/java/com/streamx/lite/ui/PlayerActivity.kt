@@ -593,10 +593,11 @@ class PlayerActivity : AppCompatActivity() {
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
             val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-                .setUserAgent("StreamXLiteTV/2.6 (Android)")
-            ExoPlayer.Builder(this)
+                .setUserAgent("StreamXLiteTV/2.7 (Android)")
+            ExoPlayer.Builder(this, app.buildRenderersFactory())
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setAudioAttributes(app.buildAudioAttributes(), true)
                 .build()
         }
 

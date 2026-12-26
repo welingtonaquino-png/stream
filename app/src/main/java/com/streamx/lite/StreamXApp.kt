@@ -3,9 +3,12 @@ package com.streamx.lite
 import android.app.Application
 import android.graphics.Bitmap
 import androidx.annotation.OptIn
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil.ImageLoader
@@ -36,6 +39,22 @@ class StreamXApp : Application(), ImageLoaderFactory {
     }
 
     @OptIn(UnstableApi::class)
+    fun buildRenderersFactory(): DefaultRenderersFactory {
+        // Prefer FFmpeg software audio decoding (AC-3, E-AC-3, DTS, TrueHD -> stereo PCM)
+        // while keeping hardware MediaCodec video decoding untouched
+        return DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
+            .setEnableDecoderFallback(true)
+    }
+
+    fun buildAudioAttributes(): AudioAttributes {
+        return AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+    }
+
+    @OptIn(UnstableApi::class)
     fun getOrCreateLivePlayer(): ExoPlayer {
         sharedPlayer?.let { return it }
         val loadControl = DefaultLoadControl.Builder()
@@ -44,10 +63,11 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val dsFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("StreamXLiteTV/2.6 (Android)")
-        return ExoPlayer.Builder(this)
+            .setUserAgent("StreamXLiteTV/2.7 (Android)")
+        return ExoPlayer.Builder(this, buildRenderersFactory())
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+            .setAudioAttributes(buildAudioAttributes(), true)
             .build()
             .also { sharedPlayer = it }
     }
