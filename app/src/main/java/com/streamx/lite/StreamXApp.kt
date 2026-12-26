@@ -1,6 +1,9 @@
 package com.streamx.lite
 
+import android.app.Activity
 import android.app.Application
+import android.os.Bundle
+import android.os.Looper
 import android.content.Context
 import android.graphics.Bitmap
 import android.os.Handler
@@ -29,6 +32,7 @@ import coil.memory.MemoryCache
 import com.streamx.lite.data.PrefsManager
 import okhttp3.OkHttpClient
 import java.io.File
+import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
 
 class StreamXApp : Application(), ImageLoaderFactory {
@@ -41,8 +45,23 @@ class StreamXApp : Application(), ImageLoaderFactory {
     var sharedStreamId: String = ""
     var sharedUsingHls: Boolean = false
 
+    // Sleep Timer
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var sleepRunnable: Runnable? = null
+    private var sleepEndMs: Long = 0L
+    private var currentActivityRef: WeakReference<Activity>? = null
+
     override fun onCreate() {
         super.onCreate()
+        registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
+            override fun onActivityResumed(activity: Activity) { currentActivityRef = WeakReference(activity) }
+            override fun onActivityCreated(a: Activity, b: Bundle?) {}
+            override fun onActivityStarted(a: Activity) {}
+            override fun onActivityPaused(a: Activity) {}
+            override fun onActivityStopped(a: Activity) {}
+            override fun onActivitySaveInstanceState(a: Activity, b: Bundle) {}
+            override fun onActivityDestroyed(a: Activity) {}
+        })
         okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
@@ -154,6 +173,34 @@ class StreamXApp : Application(), ImageLoaderFactory {
                 applyTrackPreferences(it)
                 sharedPlayer = it
             }
+    }
+
+
+    fun scheduleSleepTimer(minutes: Int) {
+        cancelSleepTimer()
+        if (minutes <= 0) return
+        val delayMs = minutes * 60_000L
+        sleepEndMs = System.currentTimeMillis() + delayMs
+        val r = Runnable {
+            sleepEndMs = 0L
+            releaseSharedPlayer()
+            currentActivityRef?.get()?.finishAffinity()
+        }
+        sleepRunnable = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    fun cancelSleepTimer() {
+        sleepRunnable?.let { mainHandler.removeCallbacks(it) }
+        sleepRunnable = null
+        sleepEndMs = 0L
+    }
+
+    fun getSleepRemainingMinutes(): Int {
+        if (sleepEndMs <= 0L) return 0
+        val rem = sleepEndMs - System.currentTimeMillis()
+        if (rem <= 0L) return 0
+        return ((rem + 59_999L) / 60_000L).toInt()
     }
 
     fun releaseSharedPlayer() {

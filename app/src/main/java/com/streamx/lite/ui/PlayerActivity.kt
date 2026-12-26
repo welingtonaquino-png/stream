@@ -16,6 +16,8 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
@@ -578,6 +580,9 @@ class PlayerActivity : AppCompatActivity() {
             db.saveWatchPosition(currentStreamId, streamType, pos, dur)
             if (streamType == StreamType.SERIES && seriesId.isNotBlank()) {
                 db.saveWatchPosition(seriesId, StreamType.SERIES, pos, dur)
+                if (dur > 0 && pos >= (dur * 0.90).toLong()) {
+                    db.markEpisodeWatched(currentStreamId, seriesId)
+                }
             }
         }
     }
@@ -618,11 +623,23 @@ class PlayerActivity : AppCompatActivity() {
                 if (playbackState == Player.STATE_READY) {
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
+                    updateTechBadge()
                 } else if (playbackState == Player.STATE_ENDED && streamType == StreamType.SERIES) {
+                    if (seriesId.isNotBlank()) {
+                        db.markEpisodeWatched(currentStreamId, seriesId)
+                    }
                     if (epIndex >= 0 && epIndex + 1 < epIds.size) {
                         playNextEpisode()
                     }
                 }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                updateTechBadge()
+            }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                updateTechBadge()
             }
 
             override fun onPlayerError(error: PlaybackException) {
@@ -667,6 +684,7 @@ class PlayerActivity : AppCompatActivity() {
             triedFallback = app.sharedUsingHls
             updateProtocolButton()
             exo.playWhenReady = true
+            binding.root.post { updateTechBadge() }
         } else {
             if (isLive) {
                 app.sharedStreamId = currentStreamId
@@ -707,6 +725,49 @@ class PlayerActivity : AppCompatActivity() {
             app.releaseSharedPlayer()
         } else {
             p?.release()
+        }
+    }
+
+    private fun updateTechBadge() {
+        val exo = player ?: return
+        val parts = ArrayList<String>()
+        val vf = exo.videoFormat
+        if (vf != null && vf.height > 0) {
+            parts.add("${vf.height}p")
+            if (vf.frameRate > 1f) {
+                parts.add("${vf.frameRate.toInt()}fps")
+            }
+        }
+        val af = exo.audioFormat
+        if (af != null) {
+            val codec = when (af.sampleMimeType) {
+                "audio/ac3" -> "AC3"
+                "audio/eac3", "audio/eac3-joc" -> "EAC3"
+                "audio/vnd.dts", "audio/vnd.dts.hd" -> "DTS"
+                "audio/true-hd" -> "TrueHD"
+                "audio/mp4a-latm" -> "AAC"
+                "audio/mpeg" -> "MP3"
+                "audio/opus" -> "OPUS"
+                "audio/flac" -> "FLAC"
+                else -> af.sampleMimeType?.substringAfter("/")?.uppercase().orEmpty()
+            }
+            val ch = when {
+                af.channelCount >= 6 -> "5.1"
+                af.channelCount == 2 -> "2.0"
+                af.channelCount == 1 -> "1.0"
+                else -> ""
+            }
+            val audioTag = listOf(codec, ch).filter { it.isNotBlank() }.joinToString(" ")
+            if (audioTag.isNotBlank()) parts.add(audioTag)
+        }
+        val sleepMin = (application as StreamXApp).getSleepRemainingMinutes()
+        if (sleepMin > 0) parts.add("⏱ ${sleepMin}m")
+
+        if (parts.isNotEmpty()) {
+            binding.tvTechBadge.text = parts.joinToString(" • ")
+            binding.tvTechBadge.visibility = View.VISIBLE
+        } else {
+            binding.tvTechBadge.visibility = View.GONE
         }
     }
 

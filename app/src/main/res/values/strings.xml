@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="app_name">StreamX TV</string>
+    <string name="app_name">Welington IPTV Player</string>
     <string name="login_subtitle">Guia de TV ao vivo, Filmes e Séries — ultra-leve para TV Box</string>
     <string name="hint_server">URL do Servidor (ex: http://servidor.com:8080)</string>
     <string name="hint_username">Usuário</string>

@@ -20,6 +20,7 @@ class LoginActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DeviceUtils.applyOrientationForDevice(this)
         prefs = PrefsManager(this)
 
         if (prefs.getCredentials() != null) {

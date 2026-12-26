@@ -245,7 +245,7 @@ class AppUpdater(
         container.addView(progressBar)
 
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Baixando StreamX TV")
+            .setTitle("Baixando Welington IPTV Player")
             .setView(container)
             .setCancelable(false)
             .create()

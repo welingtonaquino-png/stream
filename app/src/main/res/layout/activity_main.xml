@@ -6,11 +6,17 @@
     android:background="@color/bg_dark"
     android:orientation="vertical">
 
-    <!-- TOP HEADER BAR -->
-    <LinearLayout
+    <!-- TOP HEADER BAR (Scrollable on narrow phones, full-width on TV Box) -->
+    <HorizontalScrollView
         android:layout_width="match_parent"
         android:layout_height="54dp"
         android:background="@color/header_bg"
+        android:fillViewport="true"
+        android:scrollbars="none">
+
+    <LinearLayout
+        android:layout_width="wrap_content"
+        android:layout_height="match_parent"
         android:gravity="center_vertical"
         android:orientation="horizontal"
         android:paddingHorizontal="12dp">
@@ -18,22 +24,22 @@
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
-            android:text="STREAMX"
+            android:text="Welington"
             android:textColor="@color/sky_blue"
-            android:textSize="17sp"
+            android:textSize="15sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_marginEnd="12dp"
+            android:layout_marginEnd="10dp"
             android:background="@drawable/bg_live_badge"
             android:paddingHorizontal="5dp"
             android:paddingVertical="1dp"
-            android:text="TV"
+            android:text="IPTV PLAYER"
             android:textColor="#FFFFFF"
-            android:textSize="10sp"
+            android:textSize="9sp"
             android:textStyle="bold" />
 
         <!-- Mode Tabs -->
@@ -111,6 +117,7 @@
         <EditText
             android:id="@+id/etSearch"
             android:layout_width="0dp"
+            android:minWidth="120dp"
             android:layout_height="34dp"
             android:layout_marginEnd="8dp"
             android:layout_weight="1"
@@ -195,11 +202,26 @@
                 android:id="@+id/tvVersion"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="v2.3"
+                android:text="v3.0"
                 android:textColor="@color/text_muted"
                 android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
+    </HorizontalScrollView>
+
+    <!-- Mobile Category Bar (Visible only on compact phone screens) -->
+    <TextView
+        android:id="@+id/btnMobileCategory"
+        android:layout_width="match_parent"
+        android:layout_height="38dp"
+        android:background="@color/surface_elevated"
+        android:gravity="center_vertical"
+        android:paddingHorizontal="14dp"
+        android:text="Categoria: Todos ▾"
+        android:textColor="@color/sky_cyan"
+        android:textSize="13sp"
+        android:textStyle="bold"
+        android:visibility="gone" />
 
     <!-- Sync Banner -->
     <LinearLayout

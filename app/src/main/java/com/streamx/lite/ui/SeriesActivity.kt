@@ -14,16 +14,23 @@ import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivitySeriesBinding
 import com.streamx.lite.model.EpisodeItem
 import com.streamx.lite.model.StreamType
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 class SeriesActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySeriesBinding
+    private lateinit var db: IptvDatabase
+    private lateinit var epAdapter: EpisodeAdapter
+    private var seriesId: String = ""
     private var allEpisodes: List<EpisodeItem> = emptyList()
     private var currentSeasonEpisodes: List<EpisodeItem> = emptyList()
+    private var watchedIds: Set<String> = emptySet()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DeviceUtils.applyOrientationForDevice(this)
         binding = ActivitySeriesBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -31,14 +38,15 @@ class SeriesActivity : AppCompatActivity() {
             finish()
             return
         }
-        val seriesId = intent.getStringExtra("series_id").orEmpty()
+        db = IptvDatabase(this)
+        seriesId = intent.getStringExtra("series_id").orEmpty()
         val seriesName = intent.getStringExtra("series_name").orEmpty()
 
         binding.tvSeriesTitle.text = seriesName
         binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
 
-        val epAdapter = EpisodeAdapter { ep, idx ->
+        epAdapter = EpisodeAdapter { ep, idx ->
             val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
             val ids = ArrayList(currentSeasonEpisodes.map { it.id })
             val titles = ArrayList(currentSeasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
@@ -59,8 +67,9 @@ class SeriesActivity : AppCompatActivity() {
         }
         binding.rvEpisodes.adapter = epAdapter
 
-        val repo = XtreamRepository((application as StreamXApp).okHttpClient, IptvDatabase(this))
+        val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
         lifecycleScope.launch {
+            watchedIds = withContext(Dispatchers.IO) { db.getWatchedEpisodeIds(seriesId) }
             val res = repo.getSeriesDetails(creds, seriesId)
             binding.progressSeries.visibility = View.GONE
 
@@ -68,18 +77,40 @@ class SeriesActivity : AppCompatActivity() {
                 binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione a temporada e o episódio:" }
                 allEpisodes = details.episodes
                 val seasons = allEpisodes.map { it.season }.distinct().sorted()
-                binding.rvSeasons.adapter = SeasonTabAdapter(seasons) { selectedSeason ->
+                val nextUnwatched = allEpisodes.firstOrNull { !watchedIds.contains(it.id) }
+                val targetSeason = nextUnwatched?.season ?: seasons.firstOrNull()
+
+                binding.rvSeasons.adapter = SeasonTabAdapter(
+                    seasons = seasons,
+                    initialSeason = targetSeason ?: 1
+                ) { selectedSeason ->
                     currentSeasonEpisodes = allEpisodes.filter { it.season == selectedSeason }
-                    epAdapter.submit(currentSeasonEpisodes)
+                    epAdapter.submit(currentSeasonEpisodes, watchedIds)
                 }
-                val firstSeason = seasons.firstOrNull()
-                if (firstSeason != null) {
-                    currentSeasonEpisodes = allEpisodes.filter { it.season == firstSeason }
-                    epAdapter.submit(currentSeasonEpisodes)
+
+                if (targetSeason != null) {
+                    currentSeasonEpisodes = allEpisodes.filter { it.season == targetSeason }
+                    epAdapter.submit(currentSeasonEpisodes, watchedIds)
+                    val nextIdx = currentSeasonEpisodes.indexOfFirst { !watchedIds.contains(it.id) }.coerceAtLeast(0)
+                    val lm = binding.rvEpisodes.layoutManager as? LinearLayoutManager
+                    lm?.scrollToPositionWithOffset(nextIdx, 80)
+                    binding.rvEpisodes.post {
+                        binding.rvEpisodes.findViewHolderForAdapterPosition(nextIdx)?.itemView?.requestFocus()
+                    }
                 }
             }.onFailure { err ->
                 Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
                 finish()
+            }
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (seriesId.isNotBlank() && currentSeasonEpisodes.isNotEmpty()) {
+            lifecycleScope.launch {
+                watchedIds = withContext(Dispatchers.IO) { db.getWatchedEpisodeIds(seriesId) }
+                epAdapter.submit(currentSeasonEpisodes, watchedIds)
             }
         }
     }

@@ -23,7 +23,8 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
 class CategoryAdapter(
-    private val onSelect: (CategoryItem) -> Unit
+    private val onSelect: (CategoryItem) -> Unit,
+    private val onLongClick: (CategoryItem) -> Unit = {}
 ) : RecyclerView.Adapter<CategoryAdapter.VH>() {
 
     private val items = ArrayList<CategoryItem>()
@@ -56,6 +57,10 @@ class CategoryAdapter(
         holder.binding.tvCategoryName.isSelected = item.id == selectedId
         holder.binding.tvCategoryName.setOnClickListener {
             onSelect(item)
+        }
+        holder.binding.tvCategoryName.setOnLongClickListener {
+            onLongClick(item)
+            true
         }
     }
 
@@ -371,10 +376,11 @@ class PosterGridAdapter(
 
 class SeasonTabAdapter(
     private val seasons: List<Int>,
+    initialSeason: Int = seasons.firstOrNull() ?: 1,
     private val onSelect: (Int) -> Unit
 ) : RecyclerView.Adapter<SeasonTabAdapter.VH>() {
 
-    private var selected = seasons.firstOrNull() ?: 1
+    private var selected = initialSeason
 
     inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
 
@@ -406,10 +412,12 @@ class EpisodeAdapter(
 ) : RecyclerView.Adapter<EpisodeAdapter.VH>() {
 
     private val items = ArrayList<EpisodeItem>()
+    private var watchedIds: Set<String> = emptySet()
 
-    fun submit(list: List<EpisodeItem>) {
+    fun submit(list: List<EpisodeItem>, watched: Set<String> = watchedIds) {
         items.clear()
         items.addAll(list)
+        watchedIds = watched
         notifyDataSetChanged()
     }
 
@@ -422,8 +430,11 @@ class EpisodeAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val ep = items[position]
-        holder.binding.tvEpTitle.text = "Episódio ${ep.episodeNum} — ${ep.title}"
-        holder.binding.tvEpMeta.text = "Temporada ${ep.season} • ${ep.containerExtension.uppercase()}"
+        val watched = watchedIds.contains(ep.id)
+        val prefix = if (watched) "✓ " else ""
+        holder.binding.tvEpTitle.text = "${prefix}Episódio ${ep.episodeNum} — ${ep.title}"
+        val status = if (watched) "Assistido • " else ""
+        holder.binding.tvEpMeta.text = "${status}Temporada ${ep.season} • ${ep.containerExtension.uppercase()}"
         holder.binding.root.setOnClickListener { onClick(ep, position) }
     }
 

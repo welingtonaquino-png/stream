@@ -1,6 +1,8 @@
 package com.streamx.lite.ui
 
 import android.content.Intent
+import android.content.res.Configuration
+import android.widget.LinearLayout
 import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
@@ -71,6 +73,7 @@ class MainActivity : AppCompatActivity() {
     private var continueMode = false
     private var selectedCategoryId = "ALL"
     private var selectedCategoryName = "Todos"
+    private var currentCategories: List<CategoryItem> = emptyList()
     private var handingOffToFullPlayer = false
     private var miniPlayerListener: Player.Listener? = null
     private var lastBackPressMs = 0L
@@ -87,6 +90,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DeviceUtils.applyOrientationForDevice(this)
         prefs = PrefsManager(this)
         val saved = prefs.getCredentials()
         if (saved == null) {
@@ -131,14 +135,30 @@ class MainActivity : AppCompatActivity() {
                 runSync()
             } else {
                 loadCategoriesAndResetStreams()
-                // Auto-start last watched Live channel (fullscreen if enabled in Settings, otherwise Mini-Player)
+                // 24h silent background playlist refresh
+                val lastSync = prefs.getLastSyncMs()
+                if (lastSync == 0L) {
+                    prefs.setLastSyncMs(System.currentTimeMillis())
+                } else if (System.currentTimeMillis() - lastSync > 24L * 3600_000L) {
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val silentRes = repo.syncAll(creds) {}
+                        if (silentRes.isSuccess) {
+                            prefs.setLastSyncMs(System.currentTimeMillis())
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@MainActivity, "Lista atualizada em segundo plano.", Toast.LENGTH_SHORT).show()
+                                loadCategoriesAndResetStreams()
+                            }
+                        }
+                    }
+                }
+                // Auto-start last watched Live channel (TV Box: fullscreen if enabled or Mini-Player; Mobile: only if auto-start enabled)
                 val lastId = prefs.getLastLiveChannelId()
                 if (lastId.isNotBlank()) {
                     val lastCh = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
                     if (lastCh != null) {
                         if (prefs.isAutoStartTv()) {
                             openFullPlayer(lastCh)
-                        } else {
+                        } else if (!DeviceUtils.isCompactMobile(this@MainActivity)) {
                             previewChannel = lastCh
                             focusedChannel = lastCh
                             channelGuideAdapter.setActiveStream(lastCh.streamId)
@@ -155,6 +175,11 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         }
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        applyModeLayout()
     }
 
     override fun onResume() {
@@ -219,22 +244,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupLists() {
-        categoryAdapter = CategoryAdapter { cat ->
-            if (cat.isLocked && prefs.getParentalPin().isNotBlank() && !parentalUnlocked) {
-                promptPin {
-                    parentalUnlocked = true
-                    selectedCategoryId = cat.id
-                    selectedCategoryName = cat.name
-                    categoryAdapter.setSelected(cat.id)
-                    resetAndLoadStreams()
+        categoryAdapter = CategoryAdapter(
+            onSelect = { cat -> selectCategory(cat) },
+            onLongClick = { cat ->
+                if (cat.id != "ALL") {
+                    AlertDialog.Builder(this)
+                        .setTitle("Ocultar categoria")
+                        .setMessage("Deseja ocultar '${cat.name}' da lista? Você pode reexibir depois em Config.")
+                        .setPositiveButton("Ocultar") { _, _ ->
+                            lifecycleScope.launch(Dispatchers.IO) {
+                                db.setCategoryHidden(cat.id, cat.type, true)
+                                withContext(Dispatchers.Main) {
+                                    Toast.makeText(this@MainActivity, "'${cat.name}' ocultada.", Toast.LENGTH_SHORT).show()
+                                    loadCategoriesAndResetStreams()
+                                }
+                            }
+                        }
+                        .setNegativeButton("Cancelar", null)
+                        .show()
                 }
-            } else {
-                selectedCategoryId = cat.id
-                selectedCategoryName = cat.name
-                categoryAdapter.setSelected(cat.id)
-                resetAndLoadStreams()
             }
-        }
+        )
         binding.rvCategories.layoutManager = LinearLayoutManager(this)
         binding.rvCategories.adapter = categoryAdapter
 
@@ -249,7 +279,7 @@ class MainActivity : AppCompatActivity() {
             onClickChannel = { item, epg ->
                 focusedChannel = item
                 if (item.type == StreamType.LIVE) {
-                    if (previewChannel?.streamId == item.streamId) {
+                    if (DeviceUtils.isCompactMobile(this) || previewChannel?.streamId == item.streamId) {
                         openFullPlayer(item)
                     } else {
                         previewChannel = item
@@ -310,14 +340,45 @@ class MainActivity : AppCompatActivity() {
         return continueMode || (!favoritesMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES))
     }
 
+    private fun selectCategory(cat: CategoryItem) {
+        if (cat.isLocked && prefs.getParentalPin().isNotBlank() && !parentalUnlocked) {
+            promptPin {
+                parentalUnlocked = true
+                selectedCategoryId = cat.id
+                selectedCategoryName = cat.name
+                binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
+                categoryAdapter.setSelected(cat.id)
+                resetAndLoadStreams()
+            }
+        } else {
+            selectedCategoryId = cat.id
+            selectedCategoryName = cat.name
+            binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
+            categoryAdapter.setSelected(cat.id)
+            resetAndLoadStreams()
+        }
+    }
+
     private fun applyModeLayout() {
         val gridMode = isPosterGridMode()
-        binding.previewPanel.visibility = if (gridMode) View.GONE else View.VISIBLE
+        val compactMobile = DeviceUtils.isCompactMobile(this)
+        val hideCats = favoritesMode || continueMode
+
+        binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
+        binding.btnMobileCategory.visibility = if (!hideCats && compactMobile) View.VISIBLE else View.GONE
+        binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
+
         if (gridMode) {
             releaseMiniPlayer()
-            binding.rvStreams.layoutManager = GridLayoutManager(this, 4)
+            val spans = when {
+                compactMobile -> 2
+                !DeviceUtils.isTv(this) -> 3
+                else -> 4
+            }
+            binding.rvStreams.layoutManager = GridLayoutManager(this, spans)
             binding.rvStreams.adapter = posterGridAdapter
         } else {
+            if (compactMobile) releaseMiniPlayer()
             binding.rvStreams.layoutManager = LinearLayoutManager(this)
             binding.rvStreams.adapter = channelGuideAdapter
         }
@@ -386,6 +447,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        binding.btnMobileCategory.setOnClickListener {
+            if (currentCategories.isEmpty()) return@setOnClickListener
+            val names = currentCategories.map { c ->
+                val lock = if (c.isLocked) "🔒 " else ""
+                val cnt = if (c.count > 0) " (${c.count})" else ""
+                "$lock${c.name}$cnt"
+            }.toTypedArray()
+            AlertDialog.Builder(this)
+                .setTitle("Selecionar Categoria")
+                .setItems(names) { _, which ->
+                    currentCategories.getOrNull(which)?.let { selectCategory(it) }
+                }
+                .setNegativeButton("Fechar", null)
+                .show()
+        }
         binding.btnSync.setOnClickListener { runSync() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnUpdate.setOnClickListener {
@@ -455,15 +531,22 @@ class MainActivity : AppCompatActivity() {
             else -> "Limite de resolução: Automático"
         }
 
+        val app = application as StreamXApp
+        val sleepMin = app.getSleepRemainingMinutes()
+        val sleepLabel = if (sleepMin > 0) "Sleep Timer: ${sleepMin} min restantes" else "Sleep Timer: Desativado"
+
         val options = arrayOf(
             autoStartLabel,
             resLabel,
+            sleepLabel,
+            "Servidores / Perfis (Multi-lista)",
+            "Reexibir categorias ocultas",
             pinLabel,
             "Bloquear categorias +18 automaticamente"
         )
 
         AlertDialog.Builder(this)
-            .setTitle("Configurações StreamX TV")
+            .setTitle("Configurações — Welington IPTV Player")
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> {
@@ -478,7 +561,6 @@ class MainActivity : AppCompatActivity() {
                             else -> 0
                         }
                         prefs.setMaxVideoHeight(nextH)
-                        val app = application as StreamXApp
                         app.sharedPlayer?.let { app.applyTrackPreferences(it) }
                         val msg = when (nextH) {
                             720 -> "Resolução limitada a 720p (mais leve)."
@@ -487,8 +569,19 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    2 -> configureParentalPin()
-                    3 -> {
+                    2 -> showSleepTimerDialog()
+                    3 -> showServerProfilesDialog()
+                    4 -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val restored = db.unhideAllCategories()
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@MainActivity, "$restored categorias restauradas.", Toast.LENGTH_SHORT).show()
+                                loadCategoriesAndResetStreams()
+                            }
+                        }
+                    }
+                    5 -> configureParentalPin()
+                    6 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -505,6 +598,95 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Fechar", null)
             .show()
+    }
+
+    private fun showSleepTimerDialog() {
+        val labels = arrayOf("Desativar", "15 minutos", "30 minutos", "60 minutos", "90 minutos")
+        val mins = intArrayOf(0, 15, 30, 60, 90)
+        AlertDialog.Builder(this)
+            .setTitle("Sleep Timer (Desligar automático)")
+            .setItems(labels) { _, which ->
+                val m = mins[which]
+                val app = application as StreamXApp
+                if (m == 0) {
+                    app.cancelSleepTimer()
+                    Toast.makeText(this, "Sleep Timer desativado.", Toast.LENGTH_SHORT).show()
+                } else {
+                    app.scheduleSleepTimer(m)
+                    Toast.makeText(this, "O app fechará automaticamente em $m minutos.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showServerProfilesDialog() {
+        val profiles = prefs.getProfiles()
+        val items = profiles.map { (name, c) ->
+            val active = if (c.cleanServer == creds.cleanServer && c.username == creds.username) " ✓" else ""
+            "$name (${c.cleanServer.removePrefix("http://").removePrefix("https://")})$active"
+        }.toMutableList()
+        items.add("+ Adicionar novo servidor")
+
+        AlertDialog.Builder(this)
+            .setTitle("Servidores / Perfis")
+            .setItems(items.toTypedArray()) { _, which ->
+                if (which == profiles.size) {
+                    showAddServerDialog()
+                } else {
+                    val (_, chosen) = profiles[which]
+                    switchServerProfile(chosen)
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun showAddServerDialog() {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(40, 20, 40, 10)
+        }
+        val etName = EditText(this).apply { hint = "Nome do perfil (ex: Backup)" }
+        val etSrv = EditText(this).apply { hint = "Servidor (http://exemplo.com:8080)" }
+        val etUsr = EditText(this).apply { hint = "Usuário" }
+        val etPwd = EditText(this).apply {
+            hint = "Senha"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        }
+        box.addView(etName)
+        box.addView(etSrv)
+        box.addView(etUsr)
+        box.addView(etPwd)
+
+        AlertDialog.Builder(this)
+            .setTitle("Novo Servidor Xtream")
+            .setView(box)
+            .setPositiveButton("Conectar") { _, _ ->
+                val srvRaw = etSrv.text.toString().trim()
+                val usr = etUsr.text.toString().trim()
+                val pwd = etPwd.text.toString().trim()
+                if (srvRaw.isBlank() || usr.isBlank() || pwd.isBlank()) {
+                    Toast.makeText(this, "Preencha servidor, usuário e senha.", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                val srv = if (srvRaw.startsWith("http://") || srvRaw.startsWith("https://")) srvRaw else "http://$srvRaw"
+                val newCreds = Credentials(srv, usr, pwd)
+                prefs.addOrUpdateProfile(etName.text.toString().trim().ifBlank { usr }, newCreds)
+                switchServerProfile(newCreds)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun switchServerProfile(newCreds: Credentials) {
+        releaseMiniPlayer()
+        creds = newCreds
+        prefs.saveCredentials(newCreds)
+        lifecycleScope.launch {
+            withContext(Dispatchers.IO) { db.clearCatalog() }
+            runSync()
+        }
     }
 
     private fun configureParentalPin() {
@@ -642,6 +824,7 @@ class MainActivity : AppCompatActivity() {
             binding.btnSync.isEnabled = true
 
             res.onSuccess {
+                prefs.setLastSyncMs(System.currentTimeMillis())
                 Toast.makeText(this@MainActivity, "Lista atualizada!", Toast.LENGTH_SHORT).show()
                 loadCategoriesAndResetStreams()
             }.onFailure { err ->
@@ -658,6 +841,8 @@ class MainActivity : AppCompatActivity() {
                 val all = CategoryItem("ALL", getString(R.string.all_categories), currentType)
                 listOf(all) + db.getCategories(currentType)
             }
+            currentCategories = cats
+            binding.btnMobileCategory.text = "Categoria: ${selectedCategoryName} ▾"
             categoryAdapter.submit(cats, "ALL")
             resetAndLoadStreams()
         }

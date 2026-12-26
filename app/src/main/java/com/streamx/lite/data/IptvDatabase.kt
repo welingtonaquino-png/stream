@@ -8,7 +8,7 @@ import com.streamx.lite.model.CategoryItem
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 
-class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 2) {
+class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 3) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -46,12 +46,37 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         db.execSQL("CREATE INDEX idx_streams_type_cat ON streams(type, category_id)")
         db.execSQL("CREATE INDEX idx_streams_type_name ON streams(type, name)")
         createV2Tables(db)
+        createV3Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) {
             createV2Tables(db)
         }
+        if (oldVersion < 3) {
+            createV3Tables(db)
+        }
+    }
+
+    private fun createV3Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS watched_episodes (
+                episode_id TEXT PRIMARY KEY,
+                series_id TEXT NOT NULL,
+                updated_at INTEGER NOT NULL
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS hidden_categories (
+                category_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                PRIMARY KEY (category_id, type)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createV2Tables(db: SQLiteDatabase) {
@@ -132,7 +157,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             FROM categories c
             LEFT JOIN streams s ON s.type = c.type AND s.category_id = c.id
             LEFT JOIN parental_blocked pb ON pb.category_id = c.id AND pb.type = c.type
-            WHERE c.type = ?
+            LEFT JOIN hidden_categories hc ON hc.category_id = c.id AND hc.type = c.type
+            WHERE c.type = ? AND hc.category_id IS NULL
             GROUP BY c.id, c.name
             ORDER BY c.name ASC
         """.trimIndent()
@@ -392,5 +418,45 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             }
         }
         return count
+    }
+
+    // --- Watched Episodes ---
+    fun markEpisodeWatched(episodeId: String, seriesId: String) {
+        if (episodeId.isBlank()) return
+        val cv = ContentValues().apply {
+            put("episode_id", episodeId)
+            put("series_id", seriesId)
+            put("updated_at", System.currentTimeMillis())
+        }
+        writableDatabase.insertWithOnConflict("watched_episodes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getWatchedEpisodeIds(seriesId: String): Set<String> {
+        val out = HashSet<String>()
+        readableDatabase.rawQuery(
+            "SELECT episode_id FROM watched_episodes WHERE series_id = ?",
+            arrayOf(seriesId)
+        ).use { c ->
+            while (c.moveToNext()) out.add(c.getString(0))
+        }
+        return out
+    }
+
+    // --- Hidden Categories ---
+    fun setCategoryHidden(categoryId: String, type: String, hidden: Boolean) {
+        val db = writableDatabase
+        if (hidden) {
+            val cv = ContentValues().apply {
+                put("category_id", categoryId)
+                put("type", type)
+            }
+            db.insertWithOnConflict("hidden_categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } else {
+            db.delete("hidden_categories", "category_id = ? AND type = ?", arrayOf(categoryId, type))
+        }
+    }
+
+    fun unhideAllCategories(): Int {
+        return writableDatabase.delete("hidden_categories", null, null)
     }
 }
