@@ -1,21 +1,34 @@
 package com.streamx.lite
 
 import android.app.Application
+import android.content.Context
 import android.graphics.Bitmap
+import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.audio.ChannelMixingAudioProcessor
+import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.streamx.lite.data.PrefsManager
 import okhttp3.OkHttpClient
+import java.io.File
 import java.util.concurrent.TimeUnit
 
 class StreamXApp : Application(), ImageLoaderFactory {
@@ -36,15 +49,66 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
+
+        // Free TV Box storage by deleting leftover OTA APK from previous update
+        Thread {
+            try {
+                val oldApk = File(cacheDir, "StreamX-Lite-update.apk")
+                if (oldApk.exists()) oldApk.delete()
+            } catch (_: Exception) {
+            }
+        }.start()
     }
 
     @OptIn(UnstableApi::class)
     fun buildRenderersFactory(): DefaultRenderersFactory {
-        // Prefer FFmpeg software audio decoding (AC-3, E-AC-3, DTS, TrueHD -> stereo PCM)
-        // while keeping hardware MediaCodec video decoding untouched
-        return DefaultRenderersFactory(this)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_PREFER)
-            .setEnableDecoderFallback(true)
+        return object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(
+                context: Context,
+                enableFloatOutput: Boolean,
+                enableAudioTrackPlaybackParams: Boolean
+            ): AudioSink {
+                // Downmix multichannel (3ch/4ch/5ch/5.1/7.1) to 2.0 stereo PCM so HDMI never goes silent
+                val mixer = ChannelMixingAudioProcessor().apply {
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(3, 2))
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(4, 2))
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(5, 2))
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(6, 2))
+                    putChannelMixingMatrix(ChannelMixingMatrix.create(8, 2))
+                }
+                return DefaultAudioSink.Builder(context)
+                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
+                    .setAudioProcessors(arrayOf(mixer))
+                    .setEnableFloatOutput(false)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .build()
+            }
+
+            override fun buildAudioRenderers(
+                context: Context,
+                extensionRendererMode: Int,
+                mediaCodecSelector: MediaCodecSelector,
+                enableDecoderFallback: Boolean,
+                audioSink: AudioSink,
+                eventHandler: Handler,
+                eventListener: AudioRendererEventListener,
+                out: ArrayList<Renderer>
+            ) {
+                // Explicitly register FFmpeg audio renderer FIRST (AC-3, E-AC-3, DTS, TrueHD, Opus, FLAC, MP2, AAC)
+                // Video still uses hardware MediaCodec for full smoothness
+                out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                super.buildAudioRenderers(
+                    context,
+                    EXTENSION_RENDERER_MODE_OFF,
+                    mediaCodecSelector,
+                    enableDecoderFallback,
+                    audioSink,
+                    eventHandler,
+                    eventListener,
+                    out
+                )
+            }
+        }.setEnableDecoderFallback(true)
     }
 
     fun buildAudioAttributes(): AudioAttributes {
@@ -54,22 +118,42 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .build()
     }
 
+    fun applyTrackPreferences(exo: ExoPlayer) {
+        val maxH = PrefsManager(this).getMaxVideoHeight()
+        val builder = exo.trackSelectionParameters.buildUpon()
+            .setPreferredAudioLanguages("pt", "por", "pt-BR")
+            .setExceedAudioConstraintsIfNecessary(true)
+        if (maxH > 0) {
+            builder.setMaxVideoSize(Int.MAX_VALUE, maxH)
+        } else {
+            builder.clearVideoSizeConstraints()
+        }
+        exo.trackSelectionParameters = builder.build()
+    }
+
     @OptIn(UnstableApi::class)
     fun getOrCreateLivePlayer(): ExoPlayer {
-        sharedPlayer?.let { return it }
+        sharedPlayer?.let {
+            applyTrackPreferences(it)
+            return it
+        }
+        // Snappy Live TV zapping buffer (800ms initial playback)
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(6_000, 16_000, 1_200, 2_500)
-            .setTargetBufferBytes(10 * 1024 * 1024)
+            .setBufferDurationsMs(3_500, 12_000, 800, 1_800)
+            .setTargetBufferBytes(8 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
         val dsFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("StreamXLiteTV/2.7 (Android)")
+            .setUserAgent("StreamXLiteTV/2.8 (Android)")
         return ExoPlayer.Builder(this, buildRenderersFactory())
             .setLoadControl(loadControl)
             .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
             .setAudioAttributes(buildAudioAttributes(), true)
             .build()
-            .also { sharedPlayer = it }
+            .also {
+                applyTrackPreferences(it)
+                sharedPlayer = it
+            }
     }
 
     fun releaseSharedPlayer() {

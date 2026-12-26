@@ -48,6 +48,7 @@ class PlayerActivity : AppCompatActivity() {
     private var primaryUrl: String = ""
     private var fallbackUrl: String = ""
     private var currentStreamId: String = ""
+    private var seriesId: String = ""
     private var streamType: String = ""
     private var categoryId: String = "ALL"
     private var categoryName: String = "Todos"
@@ -84,6 +85,7 @@ class PlayerActivity : AppCompatActivity() {
         primaryUrl = intent.getStringExtra("url").orEmpty()
         fallbackUrl = intent.getStringExtra("fallback_url").orEmpty()
         currentStreamId = intent.getStringExtra("stream_id").orEmpty()
+        seriesId = intent.getStringExtra("series_id").orEmpty()
         streamType = intent.getStringExtra("stream_type").orEmpty()
         categoryId = intent.getStringExtra("category_id") ?: "ALL"
         categoryName = intent.getStringExtra("category_name") ?: "Todos"
@@ -369,18 +371,24 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun favoriteTargetId(): String {
+        return if (streamType == StreamType.SERIES && seriesId.isNotBlank()) seriesId else currentStreamId
+    }
+
     private fun refreshFavoriteButton() {
-        if (currentStreamId.isBlank()) return
+        val targetId = favoriteTargetId()
+        if (targetId.isBlank()) return
         lifecycleScope.launch {
-            val item = withContext(Dispatchers.IO) { db.getStreamById(currentStreamId, streamType) }
+            val item = withContext(Dispatchers.IO) { db.getStreamById(targetId, streamType) }
             binding.btnFavPlayer.text = if (item?.isFavorite == true) "★" else "☆"
         }
     }
 
     private fun toggleCurrentFavorite() {
-        if (currentStreamId.isBlank()) return
+        val targetId = favoriteTargetId()
+        if (targetId.isBlank()) return
         lifecycleScope.launch(Dispatchers.IO) {
-            val nowFav = db.toggleFavorite(currentStreamId, streamType)
+            val nowFav = db.toggleFavorite(targetId, streamType)
             withContext(Dispatchers.Main) {
                 binding.btnFavPlayer.text = if (nowFav) "★" else "☆"
                 Toast.makeText(
@@ -568,6 +576,9 @@ class PlayerActivity : AppCompatActivity() {
         val dur = p.duration
         if (pos > 0) {
             db.saveWatchPosition(currentStreamId, streamType, pos, dur)
+            if (streamType == StreamType.SERIES && seriesId.isNotBlank()) {
+                db.saveWatchPosition(seriesId, StreamType.SERIES, pos, dur)
+            }
         }
     }
 
@@ -593,12 +604,13 @@ class PlayerActivity : AppCompatActivity() {
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
             val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-                .setUserAgent("StreamXLiteTV/2.7 (Android)")
+                .setUserAgent("StreamXLiteTV/2.8 (Android)")
             ExoPlayer.Builder(this, app.buildRenderersFactory())
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
                 .setAudioAttributes(app.buildAudioAttributes(), true)
                 .build()
+                .also { app.applyTrackPreferences(it) }
         }
 
         val listener = object : Player.Listener {

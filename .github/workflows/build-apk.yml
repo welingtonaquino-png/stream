@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 2.7.1). Deixe vazio para usar 2.7.<build>"
+        description: "Versão da Release (ex: 2.8.1). Deixe vazio para usar 2.8.<build>"
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="2.7.${{ github.run_number }}"
+            VER="2.8.${{ github.run_number }}"
           fi
           VER="${VER#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -52,9 +52,9 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="$((270 + ${{ github.run_number }}))"
+            -PappVersionCode="$((280 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
-          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"StreamX TV %s - Decodificador de audio FFmpeg integrado (AC-3, E-AC-3, DTS) para series e filmes"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"StreamX TV %s - Audio FFmpeg + downmix estereo 5.1, favoritos de serie, aba Continuar e trava de resolucao"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -67,7 +67,7 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: StreamX TV ${{ steps.ver.outputs.tag }}
-          body: "Decodificador de áudio FFmpeg integrado (AC-3, E-AC-3, DTS, TrueHD, Opus, FLAC) no player nativo para rodar o som de todas as séries e filmes sem precisar de player externo."
+          body: "FfmpegAudioRenderer registrado explicitamente + downmix estéreo 5.1/7.1→2.0 sem passthrough HDMI, correção de favoritos de séries, aba Continuar Assistindo local, áudio PT automático, zapping 800ms, limite de resolução e limpeza automática do APK de update."
           files: |
             StreamX-Lite-TV.apk
             version.json

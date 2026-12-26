@@ -331,6 +331,37 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    fun getContinueWatchingStreams(limit: Int = 30): List<StreamItem> {
+        val out = ArrayList<StreamItem>()
+        val db = readableDatabase
+        val sql = """
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM watch_history w
+            INNER JOIN streams s ON s.stream_id = w.stream_id AND s.type = w.type
+            LEFT JOIN favorites f ON f.stream_id = s.stream_id AND f.type = s.type
+            WHERE s.type IN ('vod', 'series')
+            ORDER BY w.updated_at DESC
+            LIMIT ?
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) {
+                out.add(
+                    StreamItem(
+                        streamId = c.getString(0),
+                        name = c.getString(1),
+                        type = c.getString(2),
+                        categoryId = c.getString(3),
+                        iconUrl = c.getString(4),
+                        containerExtension = c.getString(5),
+                        isFavorite = c.getInt(6) == 1
+                    )
+                )
+            }
+        }
+        return out
+    }
+
     // --- Parental Control Blocked Categories ---
     fun setCategoryBlocked(categoryId: String, type: String, blocked: Boolean) {
         val db = writableDatabase

@@ -62,4 +62,10 @@ class PrefsManager(context: Context) {
     fun setParentalPin(pin: String) {
         prefs.edit().putString("parental_pin", pin.trim()).apply()
     }
+
+    // Optional max video height cap (0 = Auto, 1080, 720)
+    fun getMaxVideoHeight(): Int = prefs.getInt("max_video_height", 0)
+    fun setMaxVideoHeight(height: Int) {
+        prefs.edit().putInt("max_video_height", height).apply()
+    }
 }

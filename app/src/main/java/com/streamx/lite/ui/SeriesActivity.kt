@@ -48,6 +48,7 @@ class SeriesActivity : AppCompatActivity() {
                 putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
                 putExtra("url", url)
                 putExtra("stream_id", ep.id)
+                putExtra("series_id", seriesId)
                 putExtra("stream_type", StreamType.SERIES)
                 putStringArrayListExtra("ep_ids", ids)
                 putStringArrayListExtra("ep_titles", titles)

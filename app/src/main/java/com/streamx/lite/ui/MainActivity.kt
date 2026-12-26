@@ -68,6 +68,7 @@ class MainActivity : AppCompatActivity() {
 
     private var currentType = StreamType.LIVE
     private var favoritesMode = false
+    private var continueMode = false
     private var selectedCategoryId = "ALL"
     private var selectedCategoryName = "Todos"
     private var handingOffToFullPlayer = false
@@ -306,7 +307,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun isPosterGridMode(): Boolean {
-        return !favoritesMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
+        return continueMode || (!favoritesMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES))
     }
 
     private fun applyModeLayout() {
@@ -324,34 +325,45 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupTabs() {
         fun updateTabUi() {
-            binding.tabLive.isSelected = !favoritesMode && currentType == StreamType.LIVE
-            binding.tabVod.isSelected = !favoritesMode && currentType == StreamType.VOD
-            binding.tabSeries.isSelected = !favoritesMode && currentType == StreamType.SERIES
+            binding.tabLive.isSelected = !favoritesMode && !continueMode && currentType == StreamType.LIVE
+            binding.tabVod.isSelected = !favoritesMode && !continueMode && currentType == StreamType.VOD
+            binding.tabSeries.isSelected = !favoritesMode && !continueMode && currentType == StreamType.SERIES
             binding.tabFavorites.isSelected = favoritesMode
-            binding.categoriesPanel.visibility = if (favoritesMode) View.GONE else View.VISIBLE
+            binding.tabContinue.isSelected = continueMode
+            binding.categoriesPanel.visibility = if (favoritesMode || continueMode) View.GONE else View.VISIBLE
             applyModeLayout()
         }
 
         binding.tabLive.setOnClickListener {
             favoritesMode = false
+            continueMode = false
             currentType = StreamType.LIVE
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
         binding.tabVod.setOnClickListener {
             favoritesMode = false
+            continueMode = false
             currentType = StreamType.VOD
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
         binding.tabSeries.setOnClickListener {
             favoritesMode = false
+            continueMode = false
             currentType = StreamType.SERIES
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
         binding.tabFavorites.setOnClickListener {
             favoritesMode = true
+            continueMode = false
+            updateTabUi()
+            resetAndLoadStreams()
+        }
+        binding.tabContinue.setOnClickListener {
+            favoritesMode = false
+            continueMode = true
             updateTabUi()
             resetAndLoadStreams()
         }
@@ -436,8 +448,16 @@ class MainActivity : AppCompatActivity() {
         val pinActive = prefs.getParentalPin().isNotBlank()
         val pinLabel = if (pinActive) "Controle Parental (PIN): ATIVADO" else "Controle Parental (PIN): DESATIVADO"
 
+        val maxH = prefs.getMaxVideoHeight()
+        val resLabel = when (maxH) {
+            720 -> "Limite de resolução: Máx. 720p"
+            1080 -> "Limite de resolução: Máx. 1080p"
+            else -> "Limite de resolução: Automático"
+        }
+
         val options = arrayOf(
             autoStartLabel,
+            resLabel,
             pinLabel,
             "Bloquear categorias +18 automaticamente"
         )
@@ -451,8 +471,24 @@ class MainActivity : AppCompatActivity() {
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    1 -> configureParentalPin()
-                    2 -> {
+                    1 -> {
+                        val nextH = when (prefs.getMaxVideoHeight()) {
+                            0 -> 1080
+                            1080 -> 720
+                            else -> 0
+                        }
+                        prefs.setMaxVideoHeight(nextH)
+                        val app = application as StreamXApp
+                        app.sharedPlayer?.let { app.applyTrackPreferences(it) }
+                        val msg = when (nextH) {
+                            720 -> "Resolução limitada a 720p (mais leve)."
+                            1080 -> "Resolução limitada a 1080p."
+                            else -> "Resolução em modo Automático."
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> configureParentalPin()
+                    3 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -638,7 +674,11 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0)
+                if (continueMode) {
+                    db.getContinueWatchingStreams(30)
+                } else {
+                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0)
+                }
             }
             if (isPosterGridMode()) {
                 posterGridAdapter.replaceAll(page)
@@ -647,7 +687,7 @@ class MainActivity : AppCompatActivity() {
             }
             binding.tvEmpty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
             currentOffset = page.size
-            endReached = page.size < pageSize
+            endReached = continueMode || page.size < pageSize
             isLoadingPage = false
         }
     }

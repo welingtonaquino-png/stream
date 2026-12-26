@@ -83,12 +83,26 @@
             android:id="@+id/tabFavorites"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginEnd="8dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_tab"
             android:focusable="true"
             android:gravity="center"
             android:paddingHorizontal="10dp"
             android:text="@string/tab_favorites"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/tabContinue"
+            android:layout_width="wrap_content"
+            android:layout_height="34dp"
+            android:layout_marginEnd="8dp"
+            android:background="@drawable/bg_sky_tab"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="10dp"
+            android:text="Continuar"
             android:textColor="@color/text_primary"
             android:textSize="11sp"
             android:textStyle="bold" />
