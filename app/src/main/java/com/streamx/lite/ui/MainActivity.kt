@@ -112,13 +112,25 @@ class MainActivity : AppCompatActivity() {
                 runSync()
             } else {
                 loadCategoriesAndResetStreams()
-                // Auto-start on last watched Live channel if enabled
-                if (prefs.isAutoStartTv()) {
-                    val lastId = prefs.getLastLiveChannelId()
-                    if (lastId.isNotBlank()) {
-                        val lastCh = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
-                        if (lastCh != null) {
+                // Auto-start last watched Live channel (fullscreen if enabled in Settings, otherwise Mini-Player)
+                val lastId = prefs.getLastLiveChannelId()
+                if (lastId.isNotBlank()) {
+                    val lastCh = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
+                    if (lastCh != null) {
+                        if (prefs.isAutoStartTv()) {
                             openFullPlayer(lastCh)
+                        } else {
+                            previewChannel = lastCh
+                            focusedChannel = lastCh
+                            channelGuideAdapter.setActiveStream(lastCh.streamId)
+                            updatePreviewPanelInfo(lastCh, repo.getCachedEpg(lastCh.streamId))
+                            playInMiniPlayer(lastCh)
+                            lifecycleScope.launch {
+                                val epg = repo.getShortEpgNowNext(creds, lastCh.streamId)
+                                if (previewChannel?.streamId == lastCh.streamId) {
+                                    updatePreviewPanelInfo(lastCh, epg)
+                                }
+                            }
                         }
                     }
                 }
@@ -176,7 +188,7 @@ class MainActivity : AppCompatActivity() {
             onClickChannel = { item, epg ->
                 focusedChannel = item
                 if (item.type == StreamType.LIVE) {
-                    if (previewChannel?.streamId == item.streamId && miniPlayer != null) {
+                    if (previewChannel?.streamId == item.streamId) {
                         openFullPlayer(item)
                     } else {
                         previewChannel = item
@@ -467,6 +479,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playInMiniPlayer(item: StreamItem) {
+        if (item.type == StreamType.LIVE) prefs.recordLiveChannel(item.streamId)
         binding.tvMiniHint.visibility = View.GONE
         previewTriedFallback = false
 

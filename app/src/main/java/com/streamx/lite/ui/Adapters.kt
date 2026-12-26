@@ -166,8 +166,21 @@ class ChannelGuideAdapter(
     }
 
     fun setActiveStream(streamId: String) {
+        if (activeStreamId == streamId) return
+        val oldId = activeStreamId
         activeStreamId = streamId
-        notifyDataSetChanged()
+        val oldIdx = items.indexOfFirst { it.streamId == oldId }
+        val newIdx = items.indexOfFirst { it.streamId == streamId }
+        if (oldIdx >= 0) notifyItemChanged(oldIdx, "ACTIVE")
+        if (newIdx >= 0) notifyItemChanged(newIdx, "ACTIVE")
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains("ACTIVE")) {
+            holder.binding.root.isSelected = items[position].streamId == activeStreamId
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
     }
 
     fun updateFavoriteAt(position: Int, isFav: Boolean) {

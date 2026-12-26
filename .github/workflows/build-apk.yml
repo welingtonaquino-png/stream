@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 2.4.1). Deixe vazio para usar 2.4.<build>"
+        description: "Versão da Release (ex: 2.5.1). Deixe vazio para usar 2.5.<build>"
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="2.4.${{ github.run_number }}"
+            VER="2.5.${{ github.run_number }}"
           fi
           VER="${VER#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -52,9 +52,9 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="$((240 + ${{ github.run_number }}))"
+            -PappVersionCode="$((250 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
-          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"StreamX TV %s - EPG na troca rapida + correcao SSL do atualizador"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"StreamX TV %s - Auto-start ultimo canal, 2o clique tela cheia e foco nos botoes do player"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -67,7 +67,7 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: StreamX TV ${{ steps.ver.outputs.tag }}
-          body: "EPG otimizado na troca rápida de canais + correção SSL (TLS 1.2 e certificados antigos) no atualizador para TV Box."
+          body: "Auto-start no último canal ao abrir, correção do 2º clique para tela cheia e destaque visual de foco nos botões do topo do player."
           files: |
             StreamX-Lite-TV.apk
             version.json
