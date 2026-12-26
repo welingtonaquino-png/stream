@@ -1,6 +1,6 @@
-# StreamX TV v2.2 — Receptor IPTV Completo e Ultra-Fluido para TV Box
+# StreamX TV v2.3 — Receptor IPTV Completo e Ultra-Fluido para TV Box
 
-Novidades da **v2.2**:
+Novidades da **v2.3**:
 - **Zapping instantâneo:** Cima/Baixo (`CH+/CH-`) trocam de canal a qualquer momento, mesmo com o banner do player aberto.
 - **Gaveta rápida de canais:** aperte **Esquerda** durante o vídeo ao vivo para abrir a lista transparente sem sair do canal.
 - **Último canal (Recall) & Auto-Início:** aperte **Direita** (ou o botão *Anterior*) para voltar ao canal anterior; ative em **Config** para o app abrir direto no último canal assistido.

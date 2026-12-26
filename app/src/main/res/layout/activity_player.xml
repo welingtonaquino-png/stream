@@ -236,7 +236,7 @@
     <!-- QUICK CHANNEL DRAWER (Press LEFT in Live TV) -->
     <LinearLayout
         android:id="@+id/drawerPanel"
-        android:layout_width="290dp"
+        android:layout_width="335dp"
         android:layout_height="match_parent"
         android:layout_gravity="start"
         android:background="#E60A1224"

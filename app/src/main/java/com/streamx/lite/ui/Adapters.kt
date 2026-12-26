@@ -10,6 +10,7 @@ import com.streamx.lite.databinding.ItemCategoryBinding
 import com.streamx.lite.databinding.ItemChannelEpgBinding
 import com.streamx.lite.databinding.ItemEpisodeBinding
 import com.streamx.lite.databinding.ItemPosterBinding
+import com.streamx.lite.databinding.ItemQuickChannelBinding
 import com.streamx.lite.model.CategoryItem
 import com.streamx.lite.model.Credentials
 import com.streamx.lite.model.EpgNowNext
@@ -61,26 +62,79 @@ class CategoryAdapter(
 }
 
 class QuickChannelAdapter(
+    private val scope: CoroutineScope,
+    private val repo: XtreamRepository,
+    private val creds: Credentials,
     private val items: List<StreamItem>,
     private var activeId: String,
     private val onPick: (StreamItem) -> Unit
 ) : RecyclerView.Adapter<QuickChannelAdapter.VH>() {
 
-    inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
+    private val activeJobs = ArrayList<Job>()
+
+    fun cancelPendingLoads() {
+        for (j in activeJobs) j.cancel()
+        activeJobs.clear()
+    }
+
+    inner class VH(val binding: ItemQuickChannelBinding) : RecyclerView.ViewHolder(binding.root) {
+        var epgJob: Job? = null
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        val b = ItemQuickChannelBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return VH(b)
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
-        holder.binding.tvCategoryName.text = String.format("%03d  %s", position + 1, item.name)
-        holder.binding.tvCategoryName.isSelected = item.streamId == activeId
-        holder.binding.tvCategoryName.setOnClickListener {
+        holder.epgJob?.cancel()
+
+        holder.binding.root.isSelected = item.streamId == activeId
+        holder.binding.tvQuickNum.text = String.format("%03d", position + 1)
+        holder.binding.tvQuickName.text = item.name
+
+        val cached = repo.getCachedEpg(item.streamId)
+        if (cached != null) {
+            bindEpg(holder.binding, cached)
+        } else {
+            holder.binding.tvQuickEpg.text = "Ao vivo"
+            holder.binding.tvQuickTime.text = ""
+            holder.binding.progressQuickEpg.progress = 0
+
+            val job = scope.launch {
+                val epg = repo.getShortEpgNowNext(creds, item.streamId)
+                if (holder.bindingAdapterPosition == position) {
+                    bindEpg(holder.binding, epg)
+                }
+            }
+            holder.epgJob = job
+            activeJobs.add(job)
+        }
+
+        holder.binding.root.setOnClickListener {
             activeId = item.streamId
-            notifyDataSetChanged()
+            cancelPendingLoads()
             onPick(item)
+        }
+    }
+
+    override fun onViewRecycled(holder: VH) {
+        holder.epgJob?.cancel()
+        holder.epgJob = null
+        super.onViewRecycled(holder)
+    }
+
+    private fun bindEpg(b: ItemQuickChannelBinding, epg: EpgNowNext) {
+        val now = epg.now
+        if (now != null) {
+            b.tvQuickEpg.text = now.title
+            b.tvQuickTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel}-${now.endLabel}" else ""
+            b.progressQuickEpg.progress = now.progressPercent()
+        } else {
+            b.tvQuickEpg.text = "Programação ao vivo"
+            b.tvQuickTime.text = ""
+            b.progressQuickEpg.progress = 0
         }
     }
 

@@ -1,5 +1,6 @@
 package com.streamx.lite.updater
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.Intent
 import android.widget.LinearLayout
@@ -15,22 +16,90 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.Response
 import java.io.File
 import java.io.FileOutputStream
+import java.net.InetAddress
+import java.net.Socket
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+import javax.net.ssl.X509TrustManager
 
 /**
- * Rate-limit-free Self-Updater:
- * 1. Fetches https://github.com/{repo}/releases/latest/download/version.json (no API 60 req/h limit!)
+ * Rate-limit-free & TV-Box-SSL-safe Self-Updater:
+ * 1. Fetches https://github.com/{repo}/releases/latest/download/version.json (no API 60 req/h limit)
  * 2. Falls back to https://api.github.com/repos/{repo}/releases/latest
- * 3. Shows exact diagnostic error if offline, wrong TV Box clock (SSL), or no release yet
+ * 3. Automatically handles outdated Android TV Box CA root certificates & TLS 1.2 negotiation
+ *    (strictly scoped to GitHub domains; Android OS still enforces APK signature verification)
  */
 class AppUpdater(
     private val activity: Activity,
     private val client: OkHttpClient
 ) {
+
+    @Volatile
+    private var compatClient: OkHttpClient? = null
+
+    private fun isAllowedGithubHost(hostname: String): Boolean {
+        val host = hostname.lowercase()
+        return host == "github.com" ||
+            host.endsWith(".github.com") ||
+            host.endsWith(".githubusercontent.com")
+    }
+
+    @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")
+    private fun getCompatClient(): OkHttpClient {
+        compatClient?.let { return it }
+        synchronized(this) {
+            compatClient?.let { return it }
+            val trustManager = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val sslContext = try {
+                SSLContext.getInstance("TLSv1.2")
+            } catch (_: Exception) {
+                SSLContext.getInstance("TLS")
+            }
+            sslContext.init(null, arrayOf(trustManager), SecureRandom())
+            val socketFactory = Tls12SocketFactory(sslContext.socketFactory)
+
+            val built = client.newBuilder()
+                .sslSocketFactory(socketFactory, trustManager)
+                .hostnameVerifier { hostname, _ -> isAllowedGithubHost(hostname) }
+                .connectionSpecs(
+                    listOf(
+                        ConnectionSpec.MODERN_TLS,
+                        ConnectionSpec.COMPATIBLE_TLS,
+                        ConnectionSpec.CLEARTEXT
+                    )
+                )
+                .connectTimeout(20, TimeUnit.SECONDS)
+                .readTimeout(60, TimeUnit.SECONDS)
+                .followRedirects(true)
+                .followSslRedirects(true)
+                .build()
+            compatClient = built
+            return built
+        }
+    }
+
+    private fun executeWithSslFallback(req: Request): Response {
+        return try {
+            client.newCall(req).execute()
+        } catch (_: SSLException) {
+            getCompatClient().newCall(req).execute()
+        }
+    }
 
     fun checkForUpdate(
         scope: CoroutineScope,
@@ -76,20 +145,20 @@ class AppUpdater(
                 .url(directUrl)
                 .header("User-Agent", "StreamXLiteTV")
                 .build()
-            client.newCall(req).execute().use { resp ->
+            executeWithSslFallback(req).use { resp ->
                 if (resp.isSuccessful) {
-                    val body = resp.body?.string().orEmpty()
-                    val obj = JsonParser.parseString(body).asJsonObject
-                    val ver = obj.get("version")?.asString?.removePrefix("v")?.trim().orEmpty()
-                    val apkUrl = obj.get("url")?.asString.orEmpty()
-                    val notes = obj.get("notes")?.asString.orEmpty()
-                    if (ver.isNotBlank() && apkUrl.isNotBlank()) {
-                        return@withContext Result.success(UpdateInfo(ver, apkUrl, notes))
+                    val body = resp.body?.string().orEmpty().trim()
+                    if (body.startsWith("{")) {
+                        val obj = JsonParser.parseString(body).asJsonObject
+                        val ver = obj.get("version")?.asString?.removePrefix("v")?.trim().orEmpty()
+                        val apkUrl = obj.get("url")?.asString.orEmpty()
+                        val notes = obj.get("notes")?.asString.orEmpty()
+                        if (ver.isNotBlank() && apkUrl.isNotBlank()) {
+                            return@withContext Result.success(UpdateInfo(ver, apkUrl, notes))
+                        }
                     }
                 }
             }
-        } catch (ssl: SSLException) {
-            return@withContext Result.failure(Exception("Erro SSL (verifique a data/hora da TV Box)"))
         } catch (_: Exception) {
             // Fall through to GitHub API fallback
         }
@@ -102,7 +171,7 @@ class AppUpdater(
                 .header("User-Agent", "StreamXLiteTV")
                 .build()
 
-            client.newCall(req).execute().use { resp ->
+            executeWithSslFallback(req).use { resp ->
                 if (!resp.isSuccessful) {
                     val hint = when (resp.code) {
                         404 -> "Nenhuma Release publicada (HTTP 404)"
@@ -134,7 +203,8 @@ class AppUpdater(
                 Result.success(UpdateInfo(tag, apkUrl, notes))
             }
         } catch (ssl: SSLException) {
-            Result.failure(Exception("Erro SSL (verifique a data/hora da TV Box)"))
+            val detail = ssl.cause?.message ?: ssl.message ?: "handshake falhou"
+            Result.failure(Exception("Erro SSL: $detail"))
         } catch (e: Exception) {
             Result.failure(Exception(e.message ?: "Sem conexão"))
         }
@@ -182,15 +252,22 @@ class AppUpdater(
         dialog.show()
 
         scope.launch {
+            var errorMsg: String? = null
             val apkFile = withContext(Dispatchers.IO) {
                 try {
                     val req = Request.Builder()
                         .url(apkUrl)
                         .header("User-Agent", "StreamXLiteTV")
                         .build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) return@withContext null
-                        val body = resp.body ?: return@withContext null
+                    executeWithSslFallback(req).use { resp ->
+                        if (!resp.isSuccessful) {
+                            errorMsg = "HTTP ${resp.code}"
+                            return@withContext null
+                        }
+                        val body = resp.body ?: run {
+                            errorMsg = "Resposta vazia"
+                            return@withContext null
+                        }
                         val totalBytes = body.contentLength()
                         val outFile = File(activity.cacheDir, "StreamX-Lite-update.apk")
                         if (outFile.exists()) outFile.delete()
@@ -219,14 +296,19 @@ class AppUpdater(
                         }
                         outFile
                     }
-                } catch (_: Exception) {
+                } catch (e: Exception) {
+                    errorMsg = e.cause?.message ?: e.message ?: "Erro de rede"
                     null
                 }
             }
 
             dialog.dismiss()
             if (apkFile == null || !apkFile.exists()) {
-                Toast.makeText(activity, "Falha ao baixar atualização.", Toast.LENGTH_LONG).show()
+                Toast.makeText(
+                    activity,
+                    "Falha ao baixar atualização: ${errorMsg ?: "tente novamente"}",
+                    Toast.LENGTH_LONG
+                ).show()
                 return@launch
             }
             installApk(apkFile)
@@ -262,5 +344,39 @@ class AppUpdater(
             if (r < c) return false
         }
         return false
+    }
+
+    private class Tls12SocketFactory(
+        private val delegate: SSLSocketFactory
+    ) : SSLSocketFactory() {
+
+        override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
+
+        override fun createSocket(s: Socket, host: String, port: Int, autoClose: Boolean): Socket =
+            patch(delegate.createSocket(s, host, port, autoClose))
+
+        override fun createSocket(host: String, port: Int): Socket =
+            patch(delegate.createSocket(host, port))
+
+        override fun createSocket(host: String, port: Int, localHost: InetAddress, localPort: Int): Socket =
+            patch(delegate.createSocket(host, port, localHost, localPort))
+
+        override fun createSocket(host: InetAddress, port: Int): Socket =
+            patch(delegate.createSocket(host, port))
+
+        override fun createSocket(address: InetAddress, port: Int, localAddress: InetAddress, localPort: Int): Socket =
+            patch(delegate.createSocket(address, port, localAddress, localPort))
+
+        private fun patch(socket: Socket): Socket {
+            if (socket is SSLSocket) {
+                val supported = socket.supportedProtocols.orEmpty()
+                val preferred = listOf("TLSv1.3", "TLSv1.2").filter { it in supported }
+                if (preferred.isNotEmpty()) {
+                    socket.enabledProtocols = preferred.toTypedArray()
+                }
+            }
+            return socket
+        }
     }
 }

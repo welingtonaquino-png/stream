@@ -152,8 +152,8 @@ class PlayerActivity : AppCompatActivity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val drawerOpen = binding.drawerPanel.visibility == View.VISIBLE
 
-            if (event.keyCode == KeyEvent.KEYCODE_BACK && drawerOpen) {
-                binding.drawerPanel.visibility = View.GONE
+            if (drawerOpen && (event.keyCode == KeyEvent.KEYCODE_BACK || event.keyCode == KeyEvent.KEYCODE_DPAD_RIGHT)) {
+                closeChannelDrawer()
                 return true
             }
 
@@ -196,13 +196,13 @@ class PlayerActivity : AppCompatActivity() {
                         return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!binding.playerView.isControllerFullyVisible) {
+                        if (!isTopOverlayFocused()) {
                             toggleChannelDrawer()
                             return true
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!binding.playerView.isControllerFullyVisible) {
+                        if (!isTopOverlayFocused()) {
                             recallPreviousChannel()
                             return true
                         }
@@ -261,7 +261,9 @@ class PlayerActivity : AppCompatActivity() {
     private fun isTopOverlayFocused(): Boolean {
         if (binding.topOverlay.visibility != View.VISIBLE) return false
         val focused = currentFocus ?: return false
-        return focused.id == binding.btnTracks.id ||
+        return focused.id == binding.btnDrawer.id ||
+            focused.id == binding.btnRecall.id ||
+            focused.id == binding.btnTracks.id ||
             focused.id == binding.btnSubtitles.id ||
             focused.id == binding.btnAspect.id ||
             focused.id == binding.btnExternal.id ||
@@ -296,11 +298,18 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.showController()
     }
 
+    private fun closeChannelDrawer() {
+        (binding.rvQuickChannels.adapter as? QuickChannelAdapter)?.cancelPendingLoads()
+        binding.drawerPanel.visibility = View.GONE
+    }
+
     private fun toggleChannelDrawer() {
         if (binding.drawerPanel.visibility == View.VISIBLE) {
-            binding.drawerPanel.visibility = View.GONE
+            closeChannelDrawer()
             return
         }
+        val creds = prefs.getCredentials() ?: return
+        val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
         binding.playerView.hideController()
         binding.drawerPanel.visibility = View.VISIBLE
 
@@ -308,8 +317,14 @@ class PlayerActivity : AppCompatActivity() {
             val channels = withContext(Dispatchers.IO) {
                 db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 200, 0)
             }
-            binding.rvQuickChannels.adapter = QuickChannelAdapter(channels, currentStreamId) { picked ->
-                binding.drawerPanel.visibility = View.GONE
+            binding.rvQuickChannels.adapter = QuickChannelAdapter(
+                scope = lifecycleScope,
+                repo = repo,
+                creds = creds,
+                items = channels,
+                activeId = currentStreamId
+            ) { picked ->
+                closeChannelDrawer()
                 switchToLiveStream(picked)
             }
             val activePos = channels.indexOfFirst { it.streamId == currentStreamId }.coerceAtLeast(0)
