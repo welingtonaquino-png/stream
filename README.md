@@ -1,9 +1,11 @@
-# StreamX TV v2.0 — Interface Estilo SKY para TV Box (Ultra-Fluida)
+# StreamX TV v2.1 — Receptor IPTV Completo e Ultra-Fluido para TV Box
 
-Atualização v2.0 com interface completa inspirada na **SKY TV**, mantendo o consumo baixíssimo de RAM:
-
-- **Guia EPG ao vivo na grade de canais:** exibe número do canal, logo, **programa atual**, **horário**, **barra de progresso em tempo real** e **próximo programa** com carregamento sob demanda (cache LRU de ~50 KB, sem travar a rolagem).
-- **Mini-Player embutido (Estilo SKY):** clique 1x no canal para assistir na janela ao lado enquanto navega na grade; clique 2x (ou em **Tela Cheia**) para expandir.
-- **Filmes e Séries em Grade de Pôsteres (4 colunas):** sinopse/nota sob demanda nos filmes e abas de **Temporadas** nas séries.
-- **Player em Tela Cheia com Banner SKY:** mostra Agora + Barra de Progresso + A Seguir, zapping com Cima/Baixo, seleção de Áudio e Legendas.
-- **Auto-Updater OTA:** usa a mesma chave `app/streamx.keystore` da v1.0, então ao subir no seu repositório `welingtonaquino-png/stream`, o app na TV Box detecta a v2.0 e se atualiza sozinho!
+Novidades da **v2.1**:
+- **Zapping instantâneo:** Cima/Baixo (`CH+/CH-`) trocam de canal a qualquer momento, mesmo com o banner do player aberto.
+- **Gaveta rápida de canais:** aperte **Esquerda** durante o vídeo ao vivo para abrir a lista transparente sem sair do canal.
+- **Último canal (Recall) & Auto-Início:** aperte **Direita** (ou o botão *Anterior*) para voltar ao canal anterior; ative em **Config** para o app abrir direto no último canal assistido.
+- **Reconexão automática:** se o stream congelar ou cair, reconecta até 3x automaticamente.
+- **Continuar Assistindo:** salva no SQLite o minuto exato de Filmes e Séries e retoma sozinho.
+- **Próximo Episódio:** botão no player e avanço automático ao fim de cada episódio.
+- **Guia EPG 24h:** botão *Guia 24h* no painel do canal mostra toda a programação do dia.
+- **Controle Parental (PIN):** bloqueie categorias +18 com um clique e proteja com PIN em **Config**.

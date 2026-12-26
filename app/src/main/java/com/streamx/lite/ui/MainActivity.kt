@@ -3,8 +3,10 @@ package com.streamx.lite.ui
 import android.content.Intent
 import android.os.Bundle
 import android.text.Editable
+import android.text.InputType
 import android.text.TextWatcher
 import android.view.View
+import android.widget.EditText
 import android.widget.Toast
 import androidx.annotation.OptIn
 import androidx.appcompat.app.AlertDialog
@@ -60,11 +62,13 @@ class MainActivity : AppCompatActivity() {
 
     private var miniPlayer: ExoPlayer? = null
     private var previewChannel: StreamItem? = null
+    private var focusedChannel: StreamItem? = null
     private var previewTriedFallback = false
 
     private var currentType = StreamType.LIVE
     private var favoritesMode = false
     private var selectedCategoryId = "ALL"
+    private var parentalUnlocked = false
     private var searchQuery = ""
 
     private var currentOffset = 0
@@ -100,7 +104,6 @@ class MainActivity : AppCompatActivity() {
         setupActions()
         startClock()
 
-        // Silent background check for app updates on startup
         updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
 
         lifecycleScope.launch {
@@ -109,13 +112,22 @@ class MainActivity : AppCompatActivity() {
                 runSync()
             } else {
                 loadCategoriesAndResetStreams()
+                // Auto-start on last watched Live channel if enabled
+                if (prefs.isAutoStartTv()) {
+                    val lastId = prefs.getLastLiveChannelId()
+                    if (lastId.isNotBlank()) {
+                        val lastCh = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
+                        if (lastCh != null) {
+                            openFullPlayer(lastCh)
+                        }
+                    }
+                }
             }
         }
     }
 
     override fun onPause() {
         super.onPause()
-        // Always release mini-player before PlayerActivity starts so hardware MediaCodec never conflicts
         releaseMiniPlayer()
     }
 
@@ -137,8 +149,18 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupLists() {
         categoryAdapter = CategoryAdapter { cat ->
-            selectedCategoryId = cat.id
-            resetAndLoadStreams()
+            if (cat.isLocked && prefs.getParentalPin().isNotBlank() && !parentalUnlocked) {
+                promptPin {
+                    parentalUnlocked = true
+                    selectedCategoryId = cat.id
+                    categoryAdapter.setSelected(cat.id)
+                    resetAndLoadStreams()
+                }
+            } else {
+                selectedCategoryId = cat.id
+                categoryAdapter.setSelected(cat.id)
+                resetAndLoadStreams()
+            }
         }
         binding.rvCategories.layoutManager = LinearLayoutManager(this)
         binding.rvCategories.adapter = categoryAdapter
@@ -148,11 +170,12 @@ class MainActivity : AppCompatActivity() {
             repo = repo,
             creds = creds,
             onFocusChannel = { item, epg ->
+                focusedChannel = item
                 updatePreviewPanelInfo(item, epg)
             },
             onClickChannel = { item, epg ->
+                focusedChannel = item
                 if (item.type == StreamType.LIVE) {
-                    // 1st click plays in Sky Mini-Player; 2nd click on same channel opens Fullscreen!
                     if (previewChannel?.streamId == item.streamId && miniPlayer != null) {
                         openFullPlayer(item)
                     } else {
@@ -280,6 +303,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupActions() {
         binding.btnSync.setOnClickListener { runSync() }
+        binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnUpdate.setOnClickListener {
             updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
         }
@@ -291,21 +315,130 @@ class MainActivity : AppCompatActivity() {
             finish()
         }
         binding.miniPlayerContainer.setOnClickListener {
-            previewChannel?.let { openFullPlayer(it) }
+            (previewChannel ?: focusedChannel)?.let { openFullPlayer(it) }
         }
         binding.btnPreviewFullscreen.setOnClickListener {
-            previewChannel?.let { openFullPlayer(it) }
+            (previewChannel ?: focusedChannel)?.let { openFullPlayer(it) }
+        }
+        binding.btnPreviewEpg24h.setOnClickListener {
+            val ch = focusedChannel ?: previewChannel ?: return@setOnClickListener
+            if (ch.type == StreamType.LIVE) {
+                showFullDayEpgDialog(ch)
+            }
         }
         binding.btnPreviewFav.setOnClickListener {
-            val ch = previewChannel ?: return@setOnClickListener
+            val ch = focusedChannel ?: previewChannel ?: return@setOnClickListener
             lifecycleScope.launch(Dispatchers.IO) {
                 val nowFav = db.toggleFavorite(ch.streamId, ch.type)
                 withContext(Dispatchers.Main) {
-                    previewChannel = ch.copy(isFavorite = nowFav)
+                    if (previewChannel?.streamId == ch.streamId) previewChannel = ch.copy(isFavorite = nowFav)
+                    if (focusedChannel?.streamId == ch.streamId) focusedChannel = ch.copy(isFavorite = nowFav)
                     binding.btnPreviewFav.text = if (nowFav) "★" else "☆"
                 }
             }
         }
+    }
+
+    private fun showFullDayEpgDialog(ch: StreamItem) {
+        lifecycleScope.launch {
+            Toast.makeText(this@MainActivity, "Carregando guia de ${ch.name}...", Toast.LENGTH_SHORT).show()
+            val list = repo.getFullDayEpg(creds, ch.streamId)
+            val lines = if (list.isEmpty()) {
+                arrayOf("Nenhuma programação disponível no servidor para este canal.")
+            } else {
+                list.map { p ->
+                    val time = if (p.startLabel.isNotEmpty()) "${p.startLabel} - ${p.endLabel}  |  " else ""
+                    "$time${p.title}"
+                }.toTypedArray()
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Programação: ${ch.name}")
+                .setItems(lines, null)
+                .setPositiveButton("Fechar", null)
+                .show()
+        }
+    }
+
+    private fun showSettingsDialog() {
+        val autoStartLabel = if (prefs.isAutoStartTv()) "Abrir direto no último canal: ATIVADO" else "Abrir direto no último canal: DESATIVADO"
+        val pinActive = prefs.getParentalPin().isNotBlank()
+        val pinLabel = if (pinActive) "Controle Parental (PIN): ATIVADO" else "Controle Parental (PIN): DESATIVADO"
+
+        val options = arrayOf(
+            autoStartLabel,
+            pinLabel,
+            "Bloquear categorias +18 automaticamente"
+        )
+
+        AlertDialog.Builder(this)
+            .setTitle("Configurações StreamX TV")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> {
+                        val next = !prefs.isAutoStartTv()
+                        prefs.setAutoStartTv(next)
+                        Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
+                    }
+                    1 -> configureParentalPin()
+                    2 -> {
+                        lifecycleScope.launch {
+                            val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
+                            if (prefs.getParentalPin().isBlank()) {
+                                prefs.setParentalPin("0000")
+                                Toast.makeText(this@MainActivity, "$blocked categorias bloqueadas (PIN padrão: 0000).", Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(this@MainActivity, "$blocked categorias bloqueadas.", Toast.LENGTH_SHORT).show()
+                            }
+                            parentalUnlocked = false
+                            loadCategoriesAndResetStreams()
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun configureParentalPin() {
+        val input = EditText(this).apply {
+            hint = "PIN de 4 dígitos (deixe vazio para desativar)"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Controle Parental")
+            .setView(input)
+            .setPositiveButton("Salvar") { _, _ ->
+                val pin = input.text.toString().trim()
+                prefs.setParentalPin(pin)
+                parentalUnlocked = false
+                Toast.makeText(
+                    this,
+                    if (pin.isBlank()) "Controle parental desativado." else "PIN salvo com sucesso!",
+                    Toast.LENGTH_SHORT
+                ).show()
+                loadCategoriesAndResetStreams()
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun promptPin(onSuccess: () -> Unit) {
+        val input = EditText(this).apply {
+            hint = "Digite o PIN"
+            inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Categoria Protegida")
+            .setView(input)
+            .setPositiveButton("Desbloquear") { _, _ ->
+                if (input.text.toString().trim() == prefs.getParentalPin()) {
+                    onSuccess()
+                } else {
+                    Toast.makeText(this, "PIN incorreto.", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun updatePreviewPanelInfo(item: StreamItem, epg: EpgNowNext?) {
@@ -349,7 +482,7 @@ class MainActivity : AppCompatActivity() {
                 .build()
 
             val dsFactory = OkHttpDataSource.Factory(app.okHttpClient)
-                .setUserAgent("StreamXLiteTV/2.0 (Android)")
+                .setUserAgent("StreamXLiteTV/2.1 (Android)")
 
             val exo = ExoPlayer.Builder(this)
                 .setLoadControl(loadControl)
@@ -418,6 +551,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun shouldHideBlocked(): Boolean {
+        return prefs.getParentalPin().isNotBlank() && !parentalUnlocked
+    }
+
     private fun resetAndLoadStreams() {
         currentOffset = 0
         endReached = false
@@ -425,7 +562,7 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, pageSize, 0)
+                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0)
             }
             if (isPosterGridMode()) {
                 posterGridAdapter.replaceAll(page)
@@ -443,7 +580,7 @@ class MainActivity : AppCompatActivity() {
         isLoadingPage = true
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, pageSize, currentOffset)
+                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset)
             }
             if (page.isEmpty()) {
                 endReached = true
@@ -478,6 +615,9 @@ class MainActivity : AppCompatActivity() {
     private fun showVodDetailsDialog(item: StreamItem) {
         lifecycleScope.launch {
             val details = repo.getVodDetails(creds, item.streamId)
+            val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(item.streamId, StreamType.VOD) }
+            val resumeText = if (savedPos > 0) "Continuar (${formatTime(savedPos)})" else "Assistir agora"
+
             val msg = buildString {
                 if (details != null) {
                     val meta = listOfNotNull(
@@ -494,10 +634,18 @@ class MainActivity : AppCompatActivity() {
             AlertDialog.Builder(this@MainActivity)
                 .setTitle(item.name)
                 .setMessage(msg)
-                .setPositiveButton("Assistir agora") { _, _ -> openFullPlayer(item) }
+                .setPositiveButton(resumeText) { _, _ -> openFullPlayer(item) }
                 .setNegativeButton("Fechar", null)
                 .show()
         }
+    }
+
+    private fun formatTime(ms: Long): String {
+        val totalSec = ms / 1000L
+        val h = totalSec / 3600L
+        val m = (totalSec % 3600L) / 60L
+        val s = totalSec % 60L
+        return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
     }
 
     private fun openFullPlayer(item: StreamItem) {

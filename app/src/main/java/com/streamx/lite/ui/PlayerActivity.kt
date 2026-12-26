@@ -23,13 +23,17 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.TrackSelectionDialogBuilder
+import androidx.recyclerview.widget.LinearLayoutManager
 import com.streamx.lite.StreamXApp
 import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityPlayerBinding
+import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
@@ -38,6 +42,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityPlayerBinding
     private lateinit var db: IptvDatabase
+    private lateinit var prefs: PrefsManager
     private var player: ExoPlayer? = null
 
     private var primaryUrl: String = ""
@@ -46,6 +51,14 @@ class PlayerActivity : AppCompatActivity() {
     private var streamType: String = ""
     private var categoryId: String = "ALL"
     private var triedFallback = false
+    private var reconnectAttempts = 0
+    private var reconnectJob: Job? = null
+
+    // Series next-episode playlist
+    private var epIds: ArrayList<String> = arrayListOf()
+    private var epTitles: ArrayList<String> = arrayListOf()
+    private var epExts: ArrayList<String> = arrayListOf()
+    private var epIndex: Int = -1
 
     private val resizeModes = intArrayOf(
         AspectRatioFrameLayout.RESIZE_MODE_FIT,
@@ -59,6 +72,7 @@ class PlayerActivity : AppCompatActivity() {
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
         db = IptvDatabase(this)
+        prefs = PrefsManager(this)
 
         hideSystemBars()
 
@@ -69,14 +83,31 @@ class PlayerActivity : AppCompatActivity() {
         streamType = intent.getStringExtra("stream_type").orEmpty()
         categoryId = intent.getStringExtra("category_id") ?: "ALL"
 
+        epIds = intent.getStringArrayListExtra("ep_ids") ?: arrayListOf()
+        epTitles = intent.getStringArrayListExtra("ep_titles") ?: arrayListOf()
+        epExts = intent.getStringArrayListExtra("ep_exts") ?: arrayListOf()
+        epIndex = intent.getIntExtra("ep_index", -1)
+
+        val isLive = streamType == StreamType.LIVE
         binding.tvPlayerTitle.text = title
-        binding.tvLiveBadge.visibility = if (streamType == StreamType.LIVE) View.VISIBLE else View.GONE
+        binding.tvLiveBadge.visibility = if (isLive) View.VISIBLE else View.GONE
+        binding.btnDrawer.visibility = if (isLive) View.VISIBLE else View.GONE
+        binding.btnRecall.visibility = if (isLive) View.VISIBLE else View.GONE
+        updateNextEpisodeButton()
+
+        if (isLive && currentStreamId.isNotBlank()) {
+            prefs.recordLiveChannel(currentStreamId)
+        }
 
         binding.playerView.setControllerVisibilityListener(
             androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility ->
                 binding.topOverlay.visibility = visibility
             }
         )
+
+        binding.btnDrawer.setOnClickListener { toggleChannelDrawer() }
+        binding.btnRecall.setOnClickListener { recallPreviousChannel() }
+        binding.btnNextEpisode.setOnClickListener { playNextEpisode() }
 
         binding.btnAspect.setOnClickListener {
             resizeIdx = (resizeIdx + 1) % resizeModes.size
@@ -103,49 +134,150 @@ class PlayerActivity : AppCompatActivity() {
             openExternalPlayer(primaryUrl)
         }
 
-        if (streamType == StreamType.LIVE && currentStreamId.isNotBlank()) {
+        binding.rvQuickChannels.layoutManager = LinearLayoutManager(this)
+
+        if (isLive && currentStreamId.isNotBlank()) {
             loadShortEpg(currentStreamId)
         }
     }
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
-        if (streamType == StreamType.LIVE && !binding.playerView.isControllerFullyVisible) {
-            when (keyCode) {
-                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
-                    zapChannel(next = true)
-                    return true
-                }
-                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
-                    zapChannel(next = false)
-                    return true
+    /**
+     * Instant TV Remote Zapping:
+     * Intercepts UP/DOWN/CH+/CH- in dispatchKeyEvent BEFORE PlayerView eats them,
+     * so you can switch channels immediately even while the banner is visible!
+     */
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN) {
+            val drawerOpen = binding.drawerPanel.visibility == View.VISIBLE
+
+            if (event.keyCode == KeyEvent.KEYCODE_BACK && drawerOpen) {
+                binding.drawerPanel.visibility = View.GONE
+                return true
+            }
+
+            if (streamType == StreamType.LIVE && !drawerOpen) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                        zapChannel(next = true)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                        zapChannel(next = false)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!binding.playerView.isControllerFullyVisible) {
+                            toggleChannelDrawer()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!binding.playerView.isControllerFullyVisible) {
+                            recallPreviousChannel()
+                            return true
+                        }
+                    }
                 }
             }
         }
-        return super.onKeyDown(keyCode, event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun toggleChannelDrawer() {
+        if (binding.drawerPanel.visibility == View.VISIBLE) {
+            binding.drawerPanel.visibility = View.GONE
+            return
+        }
+        binding.playerView.hideController()
+        binding.drawerPanel.visibility = View.VISIBLE
+
+        lifecycleScope.launch {
+            val channels = withContext(Dispatchers.IO) {
+                db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 200, 0)
+            }
+            binding.rvQuickChannels.adapter = QuickChannelAdapter(channels, currentStreamId) { picked ->
+                binding.drawerPanel.visibility = View.GONE
+                switchToLiveStream(picked)
+            }
+            val activePos = channels.indexOfFirst { it.streamId == currentStreamId }.coerceAtLeast(0)
+            binding.rvQuickChannels.scrollToPosition(activePos)
+            binding.rvQuickChannels.requestFocus()
+        }
+    }
+
+    private fun recallPreviousChannel() {
+        val prevId = prefs.getPrevLiveChannelId()
+        if (prevId.isBlank() || prevId == currentStreamId) {
+            Toast.makeText(this, "Nenhum canal anterior registrado.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        lifecycleScope.launch {
+            val prev = withContext(Dispatchers.IO) { db.getStreamById(prevId, StreamType.LIVE) }
+            if (prev != null) {
+                switchToLiveStream(prev)
+            }
+        }
     }
 
     private fun zapChannel(next: Boolean) {
-        val creds = PrefsManager(this).getCredentials() ?: return
         lifecycleScope.launch {
             val adjacent = withContext(Dispatchers.IO) {
                 db.getAdjacentLiveStream(currentStreamId, categoryId, next)
             } ?: return@launch
+            switchToLiveStream(adjacent)
+        }
+    }
 
-            currentStreamId = adjacent.streamId
-            primaryUrl = creds.buildStreamUrl(adjacent, preferHls = false)
-            fallbackUrl = creds.buildStreamUrl(adjacent, preferHls = true)
-            triedFallback = false
+    private fun switchToLiveStream(item: StreamItem) {
+        val creds = prefs.getCredentials() ?: return
+        reconnectJob?.cancel()
+        reconnectAttempts = 0
+        binding.tvReconnectStatus.visibility = View.GONE
 
-            binding.tvPlayerTitle.text = adjacent.name
-            binding.epgOverlayBox.visibility = View.GONE
-            binding.playerView.showController()
+        currentStreamId = item.streamId
+        prefs.recordLiveChannel(currentStreamId)
+        primaryUrl = creds.buildStreamUrl(item, preferHls = false)
+        fallbackUrl = creds.buildStreamUrl(item, preferHls = true)
+        triedFallback = false
 
-            player?.apply {
-                setMediaItem(MediaItem.fromUri(primaryUrl))
-                prepare()
-                playWhenReady = true
-            }
-            loadShortEpg(currentStreamId)
+        binding.tvPlayerTitle.text = item.name
+        binding.epgOverlayBox.visibility = View.GONE
+        binding.playerView.showController()
+
+        player?.apply {
+            setMediaItem(MediaItem.fromUri(primaryUrl))
+            prepare()
+            playWhenReady = true
+        }
+        loadShortEpg(currentStreamId)
+    }
+
+    private fun updateNextEpisodeButton() {
+        val hasNext = streamType == StreamType.SERIES && epIndex >= 0 && epIndex + 1 < epIds.size
+        binding.btnNextEpisode.visibility = if (hasNext) View.VISIBLE else View.GONE
+    }
+
+    private fun playNextEpisode() {
+        val creds = prefs.getCredentials() ?: return
+        if (epIndex + 1 >= epIds.size) return
+        saveCurrentWatchPosition()
+
+        epIndex += 1
+        currentStreamId = epIds[epIndex]
+        val nextTitle = epTitles.getOrElse(epIndex) { "Próximo Episódio" }
+        val nextExt = epExts.getOrElse(epIndex) { "mp4" }
+        primaryUrl = creds.buildEpisodeUrl(currentStreamId, nextExt)
+        fallbackUrl = ""
+        reconnectAttempts = 0
+
+        binding.tvPlayerTitle.text = nextTitle
+        updateNextEpisodeButton()
+        Toast.makeText(this, "Reproduzindo: $nextTitle", Toast.LENGTH_SHORT).show()
+
+        player?.apply {
+            setMediaItem(MediaItem.fromUri(primaryUrl))
+            prepare()
+            playWhenReady = true
         }
     }
 
@@ -154,9 +286,26 @@ class PlayerActivity : AppCompatActivity() {
         initPlayer()
     }
 
+    override fun onPause() {
+        saveCurrentWatchPosition()
+        super.onPause()
+    }
+
     override fun onStop() {
+        reconnectJob?.cancel()
+        saveCurrentWatchPosition()
         super.onStop()
         releasePlayer()
+    }
+
+    private fun saveCurrentWatchPosition() {
+        val p = player ?: return
+        if (streamType == StreamType.LIVE || currentStreamId.isBlank()) return
+        val pos = p.currentPosition
+        val dur = p.duration
+        if (pos > 0) {
+            db.saveWatchPosition(currentStreamId, streamType, pos, dur)
+        }
     }
 
     private fun initPlayer() {
@@ -171,7 +320,7 @@ class PlayerActivity : AppCompatActivity() {
             .build()
 
         val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-            .setUserAgent("StreamXLiteTV/2.0 (Android)")
+            .setUserAgent("StreamXLiteTV/2.1 (Android)")
 
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
@@ -179,16 +328,42 @@ class PlayerActivity : AppCompatActivity() {
             .build()
 
         exo.addListener(object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_READY) {
+                    reconnectAttempts = 0
+                    binding.tvReconnectStatus.visibility = View.GONE
+                } else if (playbackState == Player.STATE_ENDED && streamType == StreamType.SERIES) {
+                    if (epIndex >= 0 && epIndex + 1 < epIds.size) {
+                        playNextEpisode()
+                    }
+                }
+            }
+
             override fun onPlayerError(error: PlaybackException) {
                 if (!triedFallback && fallbackUrl.isNotBlank()) {
                     triedFallback = true
                     exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
+                    return
+                }
+                if (reconnectAttempts < 3) {
+                    reconnectAttempts++
+                    binding.tvReconnectStatus.text = "Reconectando ($reconnectAttempts/3)..."
+                    binding.tvReconnectStatus.visibility = View.VISIBLE
+                    reconnectJob?.cancel()
+                    reconnectJob = lifecycleScope.launch {
+                        delay(2500)
+                        val retryUrl = if (triedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
+                        exo.setMediaItem(MediaItem.fromUri(retryUrl))
+                        exo.prepare()
+                        exo.playWhenReady = true
+                    }
                 } else {
+                    binding.tvReconnectStatus.visibility = View.GONE
                     Toast.makeText(
                         this@PlayerActivity,
-                        "Erro ao reproduzir (${error.errorCodeName}). Tente 'Player Externo'.",
+                        "Sinal indisponível (${error.errorCodeName}). Tente 'Externo'.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
@@ -198,6 +373,20 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.player = exo
         exo.setMediaItem(MediaItem.fromUri(primaryUrl))
         exo.prepare()
+
+        // Resume saved position for Movies & Series
+        if (streamType != StreamType.LIVE && currentStreamId.isNotBlank()) {
+            lifecycleScope.launch {
+                val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(currentStreamId, streamType) }
+                if (savedPos > 10_000L) {
+                    exo.seekTo(savedPos)
+                    val m = (savedPos / 1000L) / 60L
+                    val s = (savedPos / 1000L) % 60L
+                    Toast.makeText(this@PlayerActivity, String.format("Retomando de %02d:%02d", m, s), Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+
         exo.playWhenReady = true
         player = exo
     }
@@ -209,7 +398,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun loadShortEpg(streamId: String) {
-        val creds = PrefsManager(this).getCredentials() ?: return
+        val creds = prefs.getCredentials() ?: return
         val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
         lifecycleScope.launch {
             val epg = repo.getShortEpgNowNext(creds, streamId)

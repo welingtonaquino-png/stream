@@ -31,7 +31,6 @@ class XtreamRepository(
 ) {
 
     companion object {
-        // Shared tiny LRU cache (~50 KB) for EPG Now/Next so scrolling is instant & zero-lag
         private val epgCache = LruCache<String, EpgNowNext>(250)
         private val epgSemaphore = Semaphore(3)
         private const val EPG_TTL_MS = 10 * 60 * 1000L
@@ -201,9 +200,6 @@ class XtreamRepository(
         }
     }
 
-    /**
-     * Fetches current & next EPG program for a channel with concurrency throttling + LRU caching.
-     */
     suspend fun getShortEpgNowNext(creds: Credentials, streamId: String): EpgNowNext =
         withContext(Dispatchers.IO) {
             getCachedEpg(streamId)?.let { return@withContext it }
@@ -234,6 +230,27 @@ class XtreamRepository(
                 }
                 epgCache.put(streamId, result)
                 result
+            }
+        }
+
+    suspend fun getFullDayEpg(creds: Credentials, streamId: String): List<EpgProgram> =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=20")
+                val req = Request.Builder().url(url).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext emptyList()
+                    val body = resp.body?.string().orEmpty()
+                    val root = JsonParser.parseString(body).asJsonObject
+                    val listings = root.getAsJsonArray("epg_listings") ?: return@withContext emptyList()
+                    val list = ArrayList<EpgProgram>()
+                    for (el in listings) {
+                        parseEpgItem(el.asJsonObject)?.let { list.add(it) }
+                    }
+                    list
+                }
+            } catch (_: Exception) {
+                emptyList()
             }
         }
 

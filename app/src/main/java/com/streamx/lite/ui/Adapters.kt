@@ -34,6 +34,11 @@ class CategoryAdapter(
         notifyDataSetChanged()
     }
 
+    fun setSelected(id: String) {
+        selectedId = id
+        notifyDataSetChanged()
+    }
+
     inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -43,11 +48,11 @@ class CategoryAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
-        holder.binding.tvCategoryName.text = if (item.count > 0) "${item.name} (${item.count})" else item.name
+        val lockPrefix = if (item.isLocked) "🔒 " else ""
+        val label = if (item.count > 0) "$lockPrefix${item.name} (${item.count})" else "$lockPrefix${item.name}"
+        holder.binding.tvCategoryName.text = label
         holder.binding.tvCategoryName.isSelected = item.id == selectedId
         holder.binding.tvCategoryName.setOnClickListener {
-            selectedId = item.id
-            notifyDataSetChanged()
             onSelect(item)
         }
     }
@@ -55,10 +60,33 @@ class CategoryAdapter(
     override fun getItemCount(): Int = items.size
 }
 
-/**
- * Sky-style Live EPG Channel Guide Adapter.
- * Lazily fetches Now/Next EPG only for visible rows and cancels jobs on recycle.
- */
+class QuickChannelAdapter(
+    private val items: List<StreamItem>,
+    private var activeId: String,
+    private val onPick: (StreamItem) -> Unit
+) : RecyclerView.Adapter<QuickChannelAdapter.VH>() {
+
+    inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        return VH(b)
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val item = items[position]
+        holder.binding.tvCategoryName.text = String.format("%03d  %s", position + 1, item.name)
+        holder.binding.tvCategoryName.isSelected = item.streamId == activeId
+        holder.binding.tvCategoryName.setOnClickListener {
+            activeId = item.streamId
+            notifyDataSetChanged()
+            onPick(item)
+        }
+    }
+
+    override fun getItemCount(): Int = items.size
+}
+
 class ChannelGuideAdapter(
     private val scope: CoroutineScope,
     private val repo: XtreamRepository,
@@ -192,9 +220,6 @@ class ChannelGuideAdapter(
     override fun getItemCount(): Int = items.size
 }
 
-/**
- * Sky On-Demand / Netflix-style Poster Grid Adapter for Movies & Series.
- */
 class PosterGridAdapter(
     private val onClick: (StreamItem) -> Unit,
     private val onToggleFavorite: (StreamItem, Int) -> Unit
@@ -287,7 +312,7 @@ class SeasonTabAdapter(
 }
 
 class EpisodeAdapter(
-    private val onClick: (EpisodeItem) -> Unit
+    private val onClick: (EpisodeItem, Int) -> Unit
 ) : RecyclerView.Adapter<EpisodeAdapter.VH>() {
 
     private val items = ArrayList<EpisodeItem>()
@@ -309,7 +334,7 @@ class EpisodeAdapter(
         val ep = items[position]
         holder.binding.tvEpTitle.text = "Episódio ${ep.episodeNum} — ${ep.title}"
         holder.binding.tvEpMeta.text = "Temporada ${ep.season} • ${ep.containerExtension.uppercase()}"
-        holder.binding.root.setOnClickListener { onClick(ep) }
+        holder.binding.root.setOnClickListener { onClick(ep, position) }
     }
 
     override fun getItemCount(): Int = items.size

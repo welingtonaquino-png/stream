@@ -6,28 +6,28 @@
     android:background="@color/bg_dark"
     android:orientation="vertical">
 
-    <!-- SKY-STYLE TOP HEADER BAR -->
+    <!-- TOP HEADER BAR -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="54dp"
         android:background="@color/header_bg"
         android:gravity="center_vertical"
         android:orientation="horizontal"
-        android:paddingHorizontal="14dp">
+        android:paddingHorizontal="12dp">
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="STREAMX"
             android:textColor="@color/sky_blue"
-            android:textSize="18sp"
+            android:textSize="17sp"
             android:textStyle="bold" />
 
         <TextView
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginStart="4dp"
-            android:layout_marginEnd="14dp"
+            android:layout_marginEnd="12dp"
             android:background="@drawable/bg_live_badge"
             android:paddingHorizontal="5dp"
             android:paddingVertical="1dp"
@@ -41,64 +41,64 @@
             android:id="@+id/tabLive"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_tab"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/tab_live"
             android:textColor="@color/text_primary"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tabVod"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_tab"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/tab_vod"
             android:textColor="@color/text_primary"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tabSeries"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_tab"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/tab_series"
             android:textColor="@color/text_primary"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
         <TextView
             android:id="@+id/tabFavorites"
             android:layout_width="wrap_content"
             android:layout_height="34dp"
-            android:layout_marginEnd="10dp"
+            android:layout_marginEnd="8dp"
             android:background="@drawable/bg_sky_tab"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="12dp"
+            android:paddingHorizontal="10dp"
             android:text="@string/tab_favorites"
             android:textColor="@color/text_primary"
-            android:textSize="12sp"
+            android:textSize="11sp"
             android:textStyle="bold" />
 
-        <!-- Compact Search -->
+        <!-- Search -->
         <EditText
             android:id="@+id/etSearch"
             android:layout_width="0dp"
             android:layout_height="34dp"
-            android:layout_marginEnd="10dp"
+            android:layout_marginEnd="8dp"
             android:layout_weight="1"
             android:background="@drawable/bg_input"
             android:hint="@string/search_hint"
@@ -108,19 +108,31 @@
             android:singleLine="true"
             android:textColor="@color/text_primary"
             android:textColorHint="@color/text_secondary"
-            android:textSize="13sp" />
+            android:textSize="12sp" />
 
-        <!-- Utility Buttons + Live Clock -->
         <TextView
             android:id="@+id/btnSync"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_row"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="@string/sync_playlists"
+            android:textColor="@color/text_primary"
+            android:textSize="11sp" />
+
+        <TextView
+            android:id="@+id/btnSettings"
+            android:layout_width="wrap_content"
+            android:layout_height="32dp"
+            android:layout_marginEnd="5dp"
+            android:background="@drawable/bg_sky_row"
+            android:focusable="true"
+            android:gravity="center"
+            android:paddingHorizontal="9dp"
+            android:text="@string/settings"
             android:textColor="@color/text_primary"
             android:textSize="11sp" />
 
@@ -128,11 +140,11 @@
             android:id="@+id/btnUpdate"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
-            android:layout_marginEnd="6dp"
+            android:layout_marginEnd="5dp"
             android:background="@drawable/bg_sky_row"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="@string/check_update"
             android:textColor="@color/sky_cyan"
             android:textSize="11sp" />
@@ -141,11 +153,11 @@
             android:id="@+id/btnLogout"
             android:layout_width="wrap_content"
             android:layout_height="32dp"
-            android:layout_marginEnd="12dp"
+            android:layout_marginEnd="10dp"
             android:background="@drawable/bg_sky_row"
             android:focusable="true"
             android:gravity="center"
-            android:paddingHorizontal="10dp"
+            android:paddingHorizontal="9dp"
             android:text="@string/logout"
             android:textColor="@color/live_red"
             android:textSize="11sp" />
@@ -162,14 +174,14 @@
                 android:layout_height="wrap_content"
                 android:text="16:00"
                 android:textColor="@color/text_primary"
-                android:textSize="15sp"
+                android:textSize="14sp"
                 android:textStyle="bold" />
 
             <TextView
                 android:id="@+id/tvVersion"
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:text="v2.0"
+                android:text="v2.1"
                 android:textColor="@color/text_muted"
                 android:textSize="10sp" />
         </LinearLayout>
@@ -201,7 +213,7 @@
             android:textSize="12sp" />
     </LinearLayout>
 
-    <!-- MAIN 3-ZONE SKY WORKSPACE -->
+    <!-- MAIN 3-ZONE WORKSPACE -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -260,7 +272,7 @@
                 android:visibility="gone" />
         </FrameLayout>
 
-        <!-- ZONE 3: Sky Mini-Player & Live Program Info Panel (Visible in Live TV) -->
+        <!-- ZONE 3: Mini-Player & Live Program Info Panel -->
         <LinearLayout
             android:id="@+id/previewPanel"
             android:layout_width="320dp"
@@ -269,11 +281,10 @@
             android:orientation="vertical"
             android:padding="10dp">
 
-            <!-- 16:9 Embedded Mini Player -->
             <FrameLayout
                 android:id="@+id/miniPlayerContainer"
                 android:layout_width="match_parent"
-                android:layout_height="172dp"
+                android:layout_height="170dp"
                 android:background="#000000"
                 android:focusable="true">
 
@@ -292,13 +303,12 @@
                     android:background="#99000000"
                     android:gravity="center"
                     android:padding="12dp"
-                    android:text="Selecione um canal para assistir aqui
-ou aperte OK 2x para Tela Cheia"
+                    android:text="Clique 1x no canal para pré-visualizar
+ou 2x para Tela Cheia"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
             </FrameLayout>
 
-            <!-- Live Channel Header -->
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
@@ -331,17 +341,16 @@ ou aperte OK 2x para Tela Cheia"
                     android:textStyle="bold" />
             </LinearLayout>
 
-            <!-- Current Program Info + Progress -->
             <TextView
                 android:id="@+id/tvPreviewNowTitle"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:text="Sem informação de programação"
                 android:textColor="@color/sky_cyan"
-                android:textSize="14sp"
+                android:textSize="13sp"
                 android:textStyle="bold" />
 
             <TextView
@@ -357,7 +366,7 @@ ou aperte OK 2x para Tela Cheia"
                 style="?android:attr/progressBarStyleHorizontal"
                 android:layout_width="match_parent"
                 android:layout_height="5dp"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="5dp"
                 android:max="100"
                 android:progress="0"
                 android:progressDrawable="@drawable/progress_sky" />
@@ -366,10 +375,10 @@ ou aperte OK 2x para Tela Cheia"
                 android:id="@+id/tvPreviewDesc"
                 android:layout_width="match_parent"
                 android:layout_height="0dp"
-                android:layout_marginTop="8dp"
+                android:layout_marginTop="6dp"
                 android:layout_weight="1"
                 android:ellipsize="end"
-                android:maxLines="5"
+                android:maxLines="4"
                 android:textColor="@color/text_secondary"
                 android:textSize="12sp" />
 
@@ -377,7 +386,7 @@ ou aperte OK 2x para Tela Cheia"
                 android:id="@+id/tvPreviewNext"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="6dp"
+                android:layout_marginTop="4dp"
                 android:ellipsize="end"
                 android:maxLines="2"
                 android:textColor="@color/text_muted"
@@ -387,14 +396,14 @@ ou aperte OK 2x para Tela Cheia"
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
+                android:layout_marginTop="8dp"
                 android:orientation="horizontal">
 
                 <TextView
                     android:id="@+id/btnPreviewFullscreen"
                     android:layout_width="0dp"
                     android:layout_height="36dp"
-                    android:layout_marginEnd="6dp"
+                    android:layout_marginEnd="5dp"
                     android:layout_weight="1"
                     android:background="@drawable/bg_sky_tab"
                     android:focusable="true"
@@ -405,8 +414,22 @@ ou aperte OK 2x para Tela Cheia"
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/btnPreviewEpg24h"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginEnd="5dp"
+                    android:background="@drawable/bg_sky_row"
+                    android:focusable="true"
+                    android:gravity="center"
+                    android:paddingHorizontal="10dp"
+                    android:text="@string/epg_24h"
+                    android:textColor="@color/sky_cyan"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
                     android:id="@+id/btnPreviewFav"
-                    android:layout_width="46dp"
+                    android:layout_width="42dp"
                     android:layout_height="36dp"
                     android:background="@drawable/bg_sky_row"
                     android:focusable="true"

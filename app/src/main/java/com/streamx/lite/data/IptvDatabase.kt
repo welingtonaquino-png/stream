@@ -8,7 +8,7 @@ import com.streamx.lite.model.CategoryItem
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 
-class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 1) {
+class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 2) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -45,13 +45,37 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         )
         db.execSQL("CREATE INDEX idx_streams_type_cat ON streams(type, category_id)")
         db.execSQL("CREATE INDEX idx_streams_type_name ON streams(type, name)")
+        createV2Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
-        db.execSQL("DROP TABLE IF EXISTS categories")
-        db.execSQL("DROP TABLE IF EXISTS streams")
-        db.execSQL("DROP TABLE IF EXISTS favorites")
-        onCreate(db)
+        if (oldVersion < 2) {
+            createV2Tables(db)
+        }
+    }
+
+    private fun createV2Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS watch_history (
+                stream_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                position_ms INTEGER NOT NULL,
+                duration_ms INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL,
+                PRIMARY KEY (stream_id, type)
+            )
+            """.trimIndent()
+        )
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS parental_blocked (
+                category_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                PRIMARY KEY (category_id, type)
+            )
+            """.trimIndent()
+        )
     }
 
     fun clearCatalog() {
@@ -73,20 +97,48 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    fun getStreamById(streamId: String, type: String): StreamItem? {
+        val db = readableDatabase
+        val sql = """
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            WHERE s.stream_id = ? AND s.type = ?
+            LIMIT 1
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(streamId, type)).use { c ->
+            if (c.moveToFirst()) {
+                return StreamItem(
+                    streamId = c.getString(0),
+                    name = c.getString(1),
+                    type = c.getString(2),
+                    categoryId = c.getString(3),
+                    iconUrl = c.getString(4),
+                    containerExtension = c.getString(5),
+                    isFavorite = c.getInt(6) == 1
+                )
+            }
+        }
+        return null
+    }
+
     fun getCategories(type: String): List<CategoryItem> {
         val list = ArrayList<CategoryItem>()
         val db = readableDatabase
         val sql = """
-            SELECT c.id, c.name, COUNT(s.stream_id) AS cnt
+            SELECT c.id, c.name, COUNT(s.stream_id) AS cnt,
+                   CASE WHEN pb.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_locked
             FROM categories c
             LEFT JOIN streams s ON s.type = c.type AND s.category_id = c.id
+            LEFT JOIN parental_blocked pb ON pb.category_id = c.id AND pb.type = c.type
             WHERE c.type = ?
             GROUP BY c.id, c.name
             ORDER BY c.name ASC
         """.trimIndent()
         db.rawQuery(sql, arrayOf(type)).use { c ->
             while (c.moveToNext()) {
-                list.add(CategoryItem(c.getString(0), c.getString(1), type, c.getInt(2)))
+                list.add(CategoryItem(c.getString(0), c.getString(1), type, c.getInt(2), c.getInt(3) == 1))
             }
         }
         return list
@@ -97,6 +149,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         categoryId: String?,
         query: String,
         favoritesOnly: Boolean,
+        hideBlocked: Boolean,
         limit: Int,
         offset: Int
     ): List<StreamItem> {
@@ -116,6 +169,10 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             }
         }
 
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
+
         if (query.isNotBlank()) {
             where.append("AND s.name LIKE ? ")
             args.add("%${query.trim()}%")
@@ -126,6 +183,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                    CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
             $where
             ORDER BY s.rowid ASC
             LIMIT $limit OFFSET $offset
@@ -211,5 +269,65 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             db.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
             true
         }
+    }
+
+    // --- Watch History (Resume VOD / Series) ---
+    fun saveWatchPosition(streamId: String, type: String, positionMs: Long, durationMs: Long) {
+        val db = writableDatabase
+        if (durationMs > 0 && positionMs >= (durationMs * 0.95).toLong()) {
+            db.delete("watch_history", "stream_id = ? AND type = ?", arrayOf(streamId, type))
+            return
+        }
+        if (positionMs < 10_000L) return
+        val cv = ContentValues().apply {
+            put("stream_id", streamId)
+            put("type", type)
+            put("position_ms", positionMs)
+            put("duration_ms", durationMs)
+            put("updated_at", System.currentTimeMillis())
+        }
+        db.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun getWatchPosition(streamId: String, type: String): Long {
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT position_ms FROM watch_history WHERE stream_id = ? AND type = ? LIMIT 1",
+            arrayOf(streamId, type)
+        ).use { c ->
+            return if (c.moveToFirst()) c.getLong(0) else 0L
+        }
+    }
+
+    // --- Parental Control Blocked Categories ---
+    fun setCategoryBlocked(categoryId: String, type: String, blocked: Boolean) {
+        val db = writableDatabase
+        if (blocked) {
+            val cv = ContentValues().apply {
+                put("category_id", categoryId)
+                put("type", type)
+            }
+            db.insertWithOnConflict("parental_blocked", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } else {
+            db.delete("parental_blocked", "category_id = ? AND type = ?", arrayOf(categoryId, type))
+        }
+    }
+
+    fun autoBlockAdultCategories(): Int {
+        val keywords = listOf("adult", "xxx", "+18", "18+", "porn", "sexy", "erotic")
+        val db = writableDatabase
+        var count = 0
+        db.rawQuery("SELECT id, type, name FROM categories", null).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val type = c.getString(1)
+                val lower = c.getString(2).lowercase()
+                if (keywords.any { lower.contains(it) }) {
+                    setCategoryBlocked(id, type, true)
+                    count++
+                }
+            }
+        }
+        return count
     }
 }

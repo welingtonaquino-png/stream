@@ -19,7 +19,14 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
+import javax.net.ssl.SSLException
 
+/**
+ * Rate-limit-free Self-Updater:
+ * 1. Fetches https://github.com/{repo}/releases/latest/download/version.json (no API 60 req/h limit!)
+ * 2. Falls back to https://api.github.com/repos/{repo}/releases/latest
+ * 3. Shows exact diagnostic error if offline, wrong TV Box clock (SSL), or no release yet
+ */
 class AppUpdater(
     private val activity: Activity,
     private val client: OkHttpClient
@@ -38,27 +45,56 @@ class AppUpdater(
         }
 
         scope.launch {
-            val info = fetchLatestRelease(repo)
-            if (info == null) {
-                if (!silentIfUpToDate) {
-                    Toast.makeText(activity, "Não foi possível checar atualizações agora.", Toast.LENGTH_SHORT).show()
+            val res = fetchLatestRelease(repo)
+            res.onSuccess { info ->
+                if (isNewerVersion(info.versionName, BuildConfig.VERSION_NAME)) {
+                    showUpdateDialog(scope, info)
+                } else if (!silentIfUpToDate) {
+                    Toast.makeText(
+                        activity,
+                        "Você já está na versão mais recente (v${BuildConfig.VERSION_NAME}).",
+                        Toast.LENGTH_SHORT
+                    ).show()
                 }
-                return@launch
-            }
-
-            if (isNewerVersion(info.versionName, BuildConfig.VERSION_NAME)) {
-                showUpdateDialog(scope, info)
-            } else if (!silentIfUpToDate) {
-                Toast.makeText(
-                    activity,
-                    "Você já está na versão mais recente (v${BuildConfig.VERSION_NAME}).",
-                    Toast.LENGTH_SHORT
-                ).show()
+            }.onFailure { err ->
+                if (!silentIfUpToDate) {
+                    Toast.makeText(
+                        activity,
+                        "Erro ao checar update: ${err.message}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
             }
         }
     }
 
-    private suspend fun fetchLatestRelease(repo: String): UpdateInfo? = withContext(Dispatchers.IO) {
+    private suspend fun fetchLatestRelease(repo: String): Result<UpdateInfo> = withContext(Dispatchers.IO) {
+        // Primary: direct version.json from latest release (bypasses GitHub API CGNAT rate limit)
+        try {
+            val directUrl = "https://github.com/$repo/releases/latest/download/version.json"
+            val req = Request.Builder()
+                .url(directUrl)
+                .header("User-Agent", "StreamXLiteTV")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (resp.isSuccessful) {
+                    val body = resp.body?.string().orEmpty()
+                    val obj = JsonParser.parseString(body).asJsonObject
+                    val ver = obj.get("version")?.asString?.removePrefix("v")?.trim().orEmpty()
+                    val apkUrl = obj.get("url")?.asString.orEmpty()
+                    val notes = obj.get("notes")?.asString.orEmpty()
+                    if (ver.isNotBlank() && apkUrl.isNotBlank()) {
+                        return@withContext Result.success(UpdateInfo(ver, apkUrl, notes))
+                    }
+                }
+            }
+        } catch (ssl: SSLException) {
+            return@withContext Result.failure(Exception("Erro SSL (verifique a data/hora da TV Box)"))
+        } catch (_: Exception) {
+            // Fall through to GitHub API fallback
+        }
+
+        // Fallback: GitHub Releases API
         try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
@@ -67,36 +103,52 @@ class AppUpdater(
                 .build()
 
             client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string() ?: return@withContext null
+                if (!resp.isSuccessful) {
+                    val hint = when (resp.code) {
+                        404 -> "Nenhuma Release publicada (HTTP 404)"
+                        403 -> "Limite do GitHub atingido (HTTP 403)"
+                        else -> "HTTP ${resp.code}"
+                    }
+                    return@withContext Result.failure(Exception(hint))
+                }
+                val body = resp.body?.string().orEmpty()
                 val root = JsonParser.parseString(body).asJsonObject
-                val tag = root.get("tag_name")?.asString?.removePrefix("v")?.trim() ?: return@withContext null
+                val tag = root.get("tag_name")?.asString?.removePrefix("v")?.trim().orEmpty()
                 val notes = root.get("body")?.asString.orEmpty().trim()
-                val assets = root.getAsJsonArray("assets") ?: return@withContext null
+                val assets = root.getAsJsonArray("assets")
 
                 var apkUrl = ""
-                for (el in assets) {
-                    val obj = el.asJsonObject
-                    val name = obj.get("name")?.asString.orEmpty()
-                    if (name.endsWith(".apk", ignoreCase = true)) {
-                        apkUrl = obj.get("browser_download_url")?.asString.orEmpty()
-                        break
+                if (assets != null) {
+                    for (el in assets) {
+                        val obj = el.asJsonObject
+                        val name = obj.get("name")?.asString.orEmpty()
+                        if (name.endsWith(".apk", ignoreCase = true)) {
+                            apkUrl = obj.get("browser_download_url")?.asString.orEmpty()
+                            break
+                        }
                     }
                 }
-                if (apkUrl.isBlank()) return@withContext null
-                UpdateInfo(tag, apkUrl, notes)
+                if (tag.isBlank() || apkUrl.isBlank()) {
+                    return@withContext Result.failure(Exception("APK não encontrado na Release"))
+                }
+                Result.success(UpdateInfo(tag, apkUrl, notes))
             }
-        } catch (_: Exception) {
-            null
+        } catch (ssl: SSLException) {
+            Result.failure(Exception("Erro SSL (verifique a data/hora da TV Box)"))
+        } catch (e: Exception) {
+            Result.failure(Exception(e.message ?: "Sem conexão"))
         }
     }
 
     private fun showUpdateDialog(scope: CoroutineScope, info: UpdateInfo) {
         val msg = buildString {
-            append("Nova versão disponível: v${info.versionName}\n")
+            append("Nova versão disponível: v${info.versionName}
+")
             append("Versão atual: v${BuildConfig.VERSION_NAME}")
             if (info.releaseNotes.isNotBlank()) {
-                append("\n\n${info.releaseNotes}")
+                append("
+
+${info.releaseNotes}")
             }
         }
 
@@ -135,7 +187,10 @@ class AppUpdater(
         scope.launch {
             val apkFile = withContext(Dispatchers.IO) {
                 try {
-                    val req = Request.Builder().url(apkUrl).build()
+                    val req = Request.Builder()
+                        .url(apkUrl)
+                        .header("User-Agent", "StreamXLiteTV")
+                        .build()
                     client.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@withContext null
                         val body = resp.body ?: return@withContext null

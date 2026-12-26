@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 2.0.1). Deixe vazio para usar 2.0.<build>"
+        description: "Versão da Release (ex: 2.1.1). Deixe vazio para usar 2.1.<build>"
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="2.0.${{ github.run_number }}"
+            VER="2.1.${{ github.run_number }}"
           fi
           VER="${VER#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -52,8 +52,10 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="$((100 + ${{ github.run_number }}))"
+            -PappVersionCode="$((200 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"Atualização StreamX TV %s"}
+'             "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
@@ -65,6 +67,8 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
-          name: StreamX Lite TV ${{ steps.ver.outputs.tag }}
-          body: "Interface estilo SKY com grade EPG ao vivo, mini-player integrado e grade de filmes/séries."
-          files: StreamX-Lite-TV.apk
+          name: StreamX TV ${{ steps.ver.outputs.tag }}
+          body: "Zapping instantâneo, gaveta rápida de canais, reconexão automática, continuar assistindo, próximo episódio, guia EPG 24h, último canal, controle parental e atualizador corrigido."
+          files: |
+            StreamX-Lite-TV.apk
+            version.json

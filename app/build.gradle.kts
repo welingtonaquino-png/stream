@@ -3,9 +3,9 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
-val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: ""
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "2.0.0"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 2
+val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "2.1.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 210
 
 android {
     namespace = "com.streamx.lite"

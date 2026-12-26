@@ -14,10 +14,15 @@
     <string name="all_categories">Todos os Canais</string>
     <string name="sync_playlists">Sincronizar</string>
     <string name="check_update">Update</string>
+    <string name="settings">Config</string>
     <string name="logout">Sair</string>
-    <string name="open_external">Player Externo</string>
+    <string name="open_external">Externo</string>
     <string name="tracks">Áudio</string>
     <string name="subtitles">Legenda</string>
     <string name="aspect_ratio">Tela</string>
     <string name="fullscreen">Tela Cheia</string>
+    <string name="epg_24h">Guia 24h</string>
+    <string name="channels_drawer">Canais</string>
+    <string name="recall_channel">Anterior</string>
+    <string name="next_episode">Próx. Ep.</string>
 </resources>

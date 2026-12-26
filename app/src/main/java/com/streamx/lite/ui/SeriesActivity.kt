@@ -20,6 +20,7 @@ class SeriesActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySeriesBinding
     private var allEpisodes: List<EpisodeItem> = emptyList()
+    private var currentSeasonEpisodes: List<EpisodeItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -37,12 +38,21 @@ class SeriesActivity : AppCompatActivity() {
         binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
 
-        val epAdapter = EpisodeAdapter { ep ->
+        val epAdapter = EpisodeAdapter { ep, idx ->
             val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
+            val ids = ArrayList(currentSeasonEpisodes.map { it.id })
+            val titles = ArrayList(currentSeasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
+            val exts = ArrayList(currentSeasonEpisodes.map { it.containerExtension })
+
             val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
                 putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
                 putExtra("url", url)
+                putExtra("stream_id", ep.id)
                 putExtra("stream_type", StreamType.SERIES)
+                putStringArrayListExtra("ep_ids", ids)
+                putStringArrayListExtra("ep_titles", titles)
+                putStringArrayListExtra("ep_exts", exts)
+                putExtra("ep_index", idx)
             }
             startActivity(i)
         }
@@ -58,11 +68,13 @@ class SeriesActivity : AppCompatActivity() {
                 allEpisodes = details.episodes
                 val seasons = allEpisodes.map { it.season }.distinct().sorted()
                 binding.rvSeasons.adapter = SeasonTabAdapter(seasons) { selectedSeason ->
-                    epAdapter.submit(allEpisodes.filter { it.season == selectedSeason })
+                    currentSeasonEpisodes = allEpisodes.filter { it.season == selectedSeason }
+                    epAdapter.submit(currentSeasonEpisodes)
                 }
                 val firstSeason = seasons.firstOrNull()
                 if (firstSeason != null) {
-                    epAdapter.submit(allEpisodes.filter { it.season == firstSeason })
+                    currentSeasonEpisodes = allEpisodes.filter { it.season == firstSeason }
+                    epAdapter.submit(currentSeasonEpisodes)
                 }
             }.onFailure { err ->
                 Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()

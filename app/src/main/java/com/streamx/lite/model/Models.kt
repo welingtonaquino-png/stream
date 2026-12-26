@@ -43,7 +43,8 @@ data class CategoryItem(
     val id: String,
     val name: String,
     val type: String,
-    val count: Int = 0
+    val count: Int = 0,
+    val isLocked: Boolean = false
 )
 
 data class StreamItem(
