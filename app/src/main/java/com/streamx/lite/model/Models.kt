@@ -1,0 +1,105 @@
+package com.streamx.lite.model
+
+object StreamType {
+    const val LIVE = "live"
+    const val VOD = "vod"
+    const val SERIES = "series"
+}
+
+data class Credentials(
+    val serverUrl: String,
+    val username: String,
+    val password: String
+) {
+    val cleanServer: String
+        get() = serverUrl.trim().trimEnd('/')
+
+    fun apiUrl(action: String? = null, extra: String = ""): String {
+        val base = "$cleanServer/player_api.php?username=$username&password=$password"
+        return if (action.isNullOrEmpty()) base else "$base&action=$action$extra"
+    }
+
+    fun buildStreamUrl(item: StreamItem, preferHls: Boolean = false): String {
+        return when (item.type) {
+            StreamType.LIVE -> {
+                val ext = if (preferHls) "m3u8" else "ts"
+                "$cleanServer/live/$username/$password/${item.streamId}.$ext"
+            }
+            StreamType.VOD -> {
+                val ext = item.containerExtension.ifBlank { "mp4" }
+                "$cleanServer/movie/$username/$password/${item.streamId}.$ext"
+            }
+            else -> ""
+        }
+    }
+
+    fun buildEpisodeUrl(episodeId: String, ext: String): String {
+        val cleanExt = ext.ifBlank { "mp4" }
+        return "$cleanServer/series/$username/$password/$episodeId.$cleanExt"
+    }
+}
+
+data class CategoryItem(
+    val id: String,
+    val name: String,
+    val type: String,
+    val count: Int = 0,
+    val isLocked: Boolean = false
+)
+
+data class StreamItem(
+    val streamId: String,
+    val name: String,
+    val type: String,
+    val categoryId: String,
+    val iconUrl: String,
+    val containerExtension: String,
+    val isFavorite: Boolean = false
+)
+
+data class EpgProgram(
+    val title: String,
+    val description: String,
+    val startMs: Long,
+    val endMs: Long,
+    val startLabel: String,
+    val endLabel: String
+) {
+    fun progressPercent(nowMs: Long = System.currentTimeMillis()): Int {
+        if (startMs <= 0L || endMs <= startMs) return 0
+        val pct = ((nowMs - startMs) * 100L / (endMs - startMs)).toInt()
+        return pct.coerceIn(0, 100)
+    }
+}
+
+data class EpgNowNext(
+    val now: EpgProgram?,
+    val next: EpgProgram?,
+    val fetchedAtMs: Long = System.currentTimeMillis()
+)
+
+data class EpisodeItem(
+    val id: String,
+    val season: Int,
+    val episodeNum: Int,
+    val title: String,
+    val containerExtension: String
+)
+
+data class SeriesDetails(
+    val plot: String,
+    val episodes: List<EpisodeItem>
+)
+
+data class VodDetails(
+    val plot: String,
+    val year: String,
+    val duration: String,
+    val rating: String
+)
+
+data class UpdateInfo(
+    val versionName: String,
+    val downloadUrl: String,
+    val releaseNotes: String
+)
