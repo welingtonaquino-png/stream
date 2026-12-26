@@ -85,6 +85,36 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/btnFavPlayer"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_osd_button"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="☆"
+                android:textAllCaps="false"
+                android:textColor="#FBBF24"
+                android:textSize="14sp" />
+
+            <Button
+                android:id="@+id/btnProtocol"
+                android:layout_width="wrap_content"
+                android:layout_height="34dp"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_osd_button"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:minHeight="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="TS"
+                android:textAllCaps="false"
+                android:textColor="@color/sky_cyan"
+                android:textSize="12sp" />
+
+            <Button
                 android:id="@+id/btnDrawer"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
@@ -259,8 +289,11 @@
         android:visibility="gone">
 
         <TextView
+            android:id="@+id/tvDrawerHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
+            android:ellipsize="end"
+            android:maxLines="1"
             android:paddingBottom="8dp"
             android:text="TROCA RÁPIDA DE CANAIS"
             android:textColor="@color/sky_blue"

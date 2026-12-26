@@ -9,6 +9,7 @@ import android.view.View
 import android.widget.EditText
 import android.widget.Toast
 import androidx.annotation.OptIn
+import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
@@ -68,6 +69,10 @@ class MainActivity : AppCompatActivity() {
     private var currentType = StreamType.LIVE
     private var favoritesMode = false
     private var selectedCategoryId = "ALL"
+    private var selectedCategoryName = "Todos"
+    private var handingOffToFullPlayer = false
+    private var miniPlayerListener: Player.Listener? = null
+    private var lastBackPressMs = 0L
     private var parentalUnlocked = false
     private var searchQuery = ""
 
@@ -104,6 +109,19 @@ class MainActivity : AppCompatActivity() {
         setupActions()
         startClock()
 
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                val now = System.currentTimeMillis()
+                if (now - lastBackPressMs < 2000L) {
+                    (application as StreamXApp).releaseSharedPlayer()
+                    finish()
+                } else {
+                    lastBackPressMs = now
+                    Toast.makeText(this@MainActivity, "Pressione Voltar novamente para sair", Toast.LENGTH_SHORT).show()
+                }
+            }
+        })
+
         updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
 
         lifecycleScope.launch {
@@ -138,14 +156,54 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    override fun onResume() {
+        super.onResume()
+        handingOffToFullPlayer = false
+        val app = application as StreamXApp
+        val sharedId = app.sharedStreamId
+        if (!isPosterGridMode() && sharedId.isNotBlank()) {
+            lifecycleScope.launch {
+                val ch = withContext(Dispatchers.IO) { db.getStreamById(sharedId, StreamType.LIVE) }
+                if (ch != null) {
+                    previewChannel = ch
+                    focusedChannel = ch
+                    channelGuideAdapter.setActiveStream(ch.streamId)
+                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
+                    if (app.sharedPlayer != null) {
+                        playInMiniPlayer(ch)
+                    }
+                    val pos = channelGuideAdapter.findPositionByStreamId(ch.streamId)
+                    if (pos >= 0) {
+                        val lm = binding.rvStreams.layoutManager as? LinearLayoutManager
+                        lm?.scrollToPositionWithOffset(pos, (binding.rvStreams.height / 3).coerceAtLeast(80))
+                        binding.rvStreams.post {
+                            binding.rvStreams.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     override fun onPause() {
         super.onPause()
-        releaseMiniPlayer()
+        if (!handingOffToFullPlayer) {
+            detachMiniPlayerViewOnly()
+        }
+    }
+
+    override fun onStop() {
+        super.onStop()
+        if (!handingOffToFullPlayer && !isChangingConfigurations) {
+            releaseMiniPlayer()
+        }
     }
 
     override fun onDestroy() {
         clockJob?.cancel()
-        releaseMiniPlayer()
+        if (!handingOffToFullPlayer) {
+            releaseMiniPlayer()
+        }
         super.onDestroy()
     }
 
@@ -165,11 +223,13 @@ class MainActivity : AppCompatActivity() {
                 promptPin {
                     parentalUnlocked = true
                     selectedCategoryId = cat.id
+                    selectedCategoryName = cat.name
                     categoryAdapter.setSelected(cat.id)
                     resetAndLoadStreams()
                 }
             } else {
                 selectedCategoryId = cat.id
+                selectedCategoryName = cat.name
                 categoryAdapter.setSelected(cat.id)
                 resetAndLoadStreams()
             }
@@ -462,11 +522,12 @@ class MainActivity : AppCompatActivity() {
             binding.tvPreviewNowTitle.text = now.title
             binding.tvPreviewTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
             binding.progressPreviewEpg.progress = now.progressPercent()
+            binding.progressPreviewEpg.visibility = View.VISIBLE
             binding.tvPreviewDesc.text = now.description.ifBlank { "Transmissão ao vivo em andamento." }
         } else {
             binding.tvPreviewNowTitle.text = "Transmissão ao vivo"
             binding.tvPreviewTime.text = ""
-            binding.progressPreviewEpg.progress = 0
+            binding.progressPreviewEpg.visibility = View.GONE
             binding.tvPreviewDesc.text = "Aperte OK uma vez para pré-visualizar ou duas vezes para Tela Cheia."
         }
 
@@ -483,50 +544,51 @@ class MainActivity : AppCompatActivity() {
         binding.tvMiniHint.visibility = View.GONE
         previewTriedFallback = false
 
+        val app = application as StreamXApp
+        val exo = app.getOrCreateLivePlayer()
         val primaryUrl = creds.buildStreamUrl(item, preferHls = false)
         val fallbackUrl = creds.buildStreamUrl(item, preferHls = true)
 
-        if (miniPlayer == null) {
-            val app = application as StreamXApp
-            val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(4_000, 10_000, 1_000, 2_000)
-                .setTargetBufferBytes(6 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build()
-
-            val dsFactory = OkHttpDataSource.Factory(app.okHttpClient)
-                .setUserAgent("StreamXLiteTV/2.1 (Android)")
-
-            val exo = ExoPlayer.Builder(this)
-                .setLoadControl(loadControl)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
-                .build()
-
-            exo.addListener(object : Player.Listener {
-                override fun onPlayerError(error: PlaybackException) {
-                    if (!previewTriedFallback) {
-                        previewTriedFallback = true
-                        exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
-                        exo.prepare()
-                        exo.playWhenReady = true
-                    }
+        miniPlayerListener?.let { exo.removeListener(it) }
+        val listener = object : Player.Listener {
+            override fun onPlayerError(error: PlaybackException) {
+                if (!previewTriedFallback) {
+                    previewTriedFallback = true
+                    app.sharedUsingHls = true
+                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.prepare()
+                    exo.playWhenReady = true
                 }
-            })
-            binding.miniPlayerView.player = exo
-            miniPlayer = exo
+            }
         }
+        exo.addListener(listener)
+        miniPlayerListener = listener
+        binding.miniPlayerView.player = exo
+        miniPlayer = exo
 
-        miniPlayer?.apply {
-            setMediaItem(MediaItem.fromUri(primaryUrl))
-            prepare()
-            playWhenReady = true
+        val alreadyPlayingSame = app.sharedStreamId == item.streamId &&
+            exo.playbackState != Player.STATE_IDLE &&
+            exo.playbackState != Player.STATE_ENDED
+
+        if (!alreadyPlayingSame) {
+            app.sharedStreamId = item.streamId
+            app.sharedUsingHls = false
+            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.prepare()
         }
+        exo.playWhenReady = true
+    }
+
+    private fun detachMiniPlayerViewOnly() {
+        miniPlayerListener?.let { miniPlayer?.removeListener(it) }
+        miniPlayerListener = null
+        binding.miniPlayerView.player = null
+        miniPlayer = null
     }
 
     private fun releaseMiniPlayer() {
-        miniPlayer?.release()
-        miniPlayer = null
-        binding.miniPlayerView.player = null
+        detachMiniPlayerViewOnly()
+        (application as StreamXApp).releaseSharedPlayer()
         binding.tvMiniHint.visibility = View.VISIBLE
     }
 
@@ -554,6 +616,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun loadCategoriesAndResetStreams() {
         selectedCategoryId = "ALL"
+        selectedCategoryName = getString(R.string.all_categories)
         lifecycleScope.launch {
             val cats = withContext(Dispatchers.IO) {
                 val all = CategoryItem("ALL", getString(R.string.all_categories), currentType)
@@ -662,7 +725,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFullPlayer(item: StreamItem) {
-        releaseMiniPlayer()
+        val app = application as StreamXApp
+        val canHandoff = item.type == StreamType.LIVE &&
+            app.sharedPlayer != null &&
+            app.sharedStreamId == item.streamId
+
+        if (canHandoff) {
+            handingOffToFullPlayer = true
+            detachMiniPlayerViewOnly()
+        } else {
+            handingOffToFullPlayer = false
+            releaseMiniPlayer()
+        }
+
         val url = creds.buildStreamUrl(item, preferHls = false)
         val fallbackUrl = if (item.type == StreamType.LIVE) {
             creds.buildStreamUrl(item, preferHls = true)
@@ -675,6 +750,7 @@ class MainActivity : AppCompatActivity() {
             putExtra("stream_id", item.streamId)
             putExtra("stream_type", item.type)
             putExtra("category_id", selectedCategoryId)
+            putExtra("category_name", selectedCategoryName)
         }
         startActivity(i)
     }

@@ -50,6 +50,8 @@ class PlayerActivity : AppCompatActivity() {
     private var currentStreamId: String = ""
     private var streamType: String = ""
     private var categoryId: String = "ALL"
+    private var categoryName: String = "Todos"
+    private var playerListener: Player.Listener? = null
     private var triedFallback = false
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
@@ -84,6 +86,7 @@ class PlayerActivity : AppCompatActivity() {
         currentStreamId = intent.getStringExtra("stream_id").orEmpty()
         streamType = intent.getStringExtra("stream_type").orEmpty()
         categoryId = intent.getStringExtra("category_id") ?: "ALL"
+        categoryName = intent.getStringExtra("category_name") ?: "Todos"
 
         epIds = intent.getStringArrayListExtra("ep_ids") ?: arrayListOf()
         epTitles = intent.getStringArrayListExtra("ep_titles") ?: arrayListOf()
@@ -95,6 +98,9 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvLiveBadge.visibility = if (isLive) View.VISIBLE else View.GONE
         binding.btnDrawer.visibility = if (isLive) View.VISIBLE else View.GONE
         binding.btnRecall.visibility = if (isLive) View.VISIBLE else View.GONE
+        binding.btnProtocol.visibility = if (isLive) View.VISIBLE else View.GONE
+        binding.btnFavPlayer.visibility = if (currentStreamId.isNotBlank()) View.VISIBLE else View.GONE
+        refreshFavoriteButton()
         updateNextEpisodeButton()
 
         if (isLive && currentStreamId.isNotBlank()) {
@@ -107,6 +113,8 @@ class PlayerActivity : AppCompatActivity() {
             }
         )
 
+        binding.btnFavPlayer.setOnClickListener { toggleCurrentFavorite() }
+        binding.btnProtocol.setOnClickListener { toggleLiveProtocol() }
         binding.btnDrawer.setOnClickListener { toggleChannelDrawer() }
         binding.btnRecall.setOnClickListener { recallPreviousChannel() }
         binding.btnNextEpisode.setOnClickListener { playNextEpisode() }
@@ -261,7 +269,9 @@ class PlayerActivity : AppCompatActivity() {
     private fun isTopOverlayFocused(): Boolean {
         if (binding.topOverlay.visibility != View.VISIBLE) return false
         val focused = currentFocus ?: return false
-        return focused.id == binding.btnDrawer.id ||
+        return focused.id == binding.btnFavPlayer.id ||
+            focused.id == binding.btnProtocol.id ||
+            focused.id == binding.btnDrawer.id ||
             focused.id == binding.btnRecall.id ||
             focused.id == binding.btnTracks.id ||
             focused.id == binding.btnSubtitles.id ||
@@ -315,22 +325,93 @@ class PlayerActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val channels = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 200, 0)
+                db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 250, 0)
             }
+            binding.tvDrawerHeader.text = "${categoryName.uppercase()} • ${channels.size} CANAIS"
             binding.rvQuickChannels.adapter = QuickChannelAdapter(
                 scope = lifecycleScope,
                 repo = repo,
                 creds = creds,
                 items = channels,
-                activeId = currentStreamId
-            ) { picked ->
-                closeChannelDrawer()
-                switchToLiveStream(picked)
-            }
+                activeId = currentStreamId,
+                onPick = { picked ->
+                    closeChannelDrawer()
+                    switchToLiveStream(picked)
+                },
+                onLongClickFav = { item ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val nowFav = db.toggleFavorite(item.streamId, item.type)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(
+                                this@PlayerActivity,
+                                if (nowFav) "★ ${item.name} nos favoritos" else "☆ ${item.name} removido dos favoritos",
+                                Toast.LENGTH_SHORT
+                            ).show()
+                            if (item.streamId == currentStreamId) {
+                                binding.btnFavPlayer.text = if (nowFav) "★" else "☆"
+                            }
+                        }
+                    }
+                }
+            )
             val activePos = channels.indexOfFirst { it.streamId == currentStreamId }.coerceAtLeast(0)
-            binding.rvQuickChannels.scrollToPosition(activePos)
-            binding.rvQuickChannels.requestFocus()
+            val lm = binding.rvQuickChannels.layoutManager as? LinearLayoutManager
+            val offset = (binding.rvQuickChannels.height / 3).coerceAtLeast(80)
+            lm?.scrollToPositionWithOffset(activePos, offset)
+            binding.rvQuickChannels.post {
+                val vh = binding.rvQuickChannels.findViewHolderForAdapterPosition(activePos)
+                if (vh != null) {
+                    vh.itemView.requestFocus()
+                } else {
+                    binding.rvQuickChannels.requestFocus()
+                }
+            }
         }
+    }
+
+    private fun refreshFavoriteButton() {
+        if (currentStreamId.isBlank()) return
+        lifecycleScope.launch {
+            val item = withContext(Dispatchers.IO) { db.getStreamById(currentStreamId, streamType) }
+            binding.btnFavPlayer.text = if (item?.isFavorite == true) "★" else "☆"
+        }
+    }
+
+    private fun toggleCurrentFavorite() {
+        if (currentStreamId.isBlank()) return
+        lifecycleScope.launch(Dispatchers.IO) {
+            val nowFav = db.toggleFavorite(currentStreamId, streamType)
+            withContext(Dispatchers.Main) {
+                binding.btnFavPlayer.text = if (nowFav) "★" else "☆"
+                Toast.makeText(
+                    this@PlayerActivity,
+                    if (nowFav) "Adicionado aos favoritos" else "Removido dos favoritos",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+    }
+
+    private fun updateProtocolButton() {
+        binding.btnProtocol.text = if (triedFallback) "HLS" else "TS"
+    }
+
+    private fun toggleLiveProtocol() {
+        if (streamType != StreamType.LIVE || fallbackUrl.isBlank()) return
+        val exo = player ?: return
+        val app = application as StreamXApp
+        triedFallback = !triedFallback
+        app.sharedUsingHls = triedFallback
+        updateProtocolButton()
+        val nextUrl = if (triedFallback) fallbackUrl else primaryUrl
+        Toast.makeText(
+            this,
+            if (triedFallback) "Alternando para HLS..." else "Alternando para MPEG-TS...",
+            Toast.LENGTH_SHORT
+        ).show()
+        exo.setMediaItem(MediaItem.fromUri(nextUrl))
+        exo.prepare()
+        exo.playWhenReady = true
     }
 
     private fun recallPreviousChannel() {
@@ -420,6 +501,12 @@ class PlayerActivity : AppCompatActivity() {
         binding.epgOverlayBox.visibility = View.GONE
         binding.playerView.showController()
 
+        val app = application as StreamXApp
+        app.sharedStreamId = currentStreamId
+        app.sharedUsingHls = false
+        updateProtocolButton()
+        refreshFavoriteButton()
+
         player?.apply {
             setMediaItem(MediaItem.fromUri(primaryUrl))
             prepare()
@@ -488,22 +575,32 @@ class PlayerActivity : AppCompatActivity() {
         if (player != null || primaryUrl.isBlank()) return
 
         val app = application as StreamXApp
+        val isLive = streamType == StreamType.LIVE
 
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
-            .setTargetBufferBytes(12 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
+        val adoptingShared = isLive &&
+            app.sharedPlayer != null &&
+            app.sharedStreamId == currentStreamId &&
+            app.sharedPlayer?.playbackState != Player.STATE_IDLE &&
+            app.sharedPlayer?.playbackState != Player.STATE_ENDED
 
-        val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-            .setUserAgent("StreamXLiteTV/2.1 (Android)")
+        val exo: ExoPlayer = if (isLive) {
+            app.getOrCreateLivePlayer()
+        } else {
+            app.releaseSharedPlayer()
+            val loadControl = DefaultLoadControl.Builder()
+                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
+                .setTargetBufferBytes(12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
+                .setUserAgent("StreamXLiteTV/2.6 (Android)")
+            ExoPlayer.Builder(this)
+                .setLoadControl(loadControl)
+                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .build()
+        }
 
-        val exo = ExoPlayer.Builder(this)
-            .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
-            .build()
-
-        exo.addListener(object : Player.Listener {
+        val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
                     reconnectAttempts = 0
@@ -518,6 +615,10 @@ class PlayerActivity : AppCompatActivity() {
             override fun onPlayerError(error: PlaybackException) {
                 if (!triedFallback && fallbackUrl.isNotBlank()) {
                     triedFallback = true
+                    if (isLive) {
+                        app.sharedUsingHls = true
+                        updateProtocolButton()
+                    }
                     exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
@@ -539,38 +640,61 @@ class PlayerActivity : AppCompatActivity() {
                     binding.tvReconnectStatus.visibility = View.GONE
                     Toast.makeText(
                         this@PlayerActivity,
-                        "Sinal indisponível (${error.errorCodeName}). Tente 'Externo'.",
+                        "Sinal indisponível (${error.errorCodeName}). Tente 'TS/HLS' ou 'Externo'.",
                         Toast.LENGTH_LONG
                     ).show()
                 }
             }
-        })
-
+        }
+        exo.addListener(listener)
+        playerListener = listener
         binding.playerView.player = exo
-        exo.setMediaItem(MediaItem.fromUri(primaryUrl))
-        exo.prepare()
 
-        // Resume saved position for Movies & Series
-        if (streamType != StreamType.LIVE && currentStreamId.isNotBlank()) {
-            lifecycleScope.launch {
-                val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(currentStreamId, streamType) }
-                if (savedPos > 10_000L) {
-                    exo.seekTo(savedPos)
-                    val m = (savedPos / 1000L) / 60L
-                    val s = (savedPos / 1000L) % 60L
-                    Toast.makeText(this@PlayerActivity, String.format("Retomando de %02d:%02d", m, s), Toast.LENGTH_SHORT).show()
+        if (adoptingShared) {
+            triedFallback = app.sharedUsingHls
+            updateProtocolButton()
+            exo.playWhenReady = true
+        } else {
+            if (isLive) {
+                app.sharedStreamId = currentStreamId
+                app.sharedUsingHls = false
+                updateProtocolButton()
+            }
+            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.prepare()
+
+            if (!isLive && currentStreamId.isNotBlank()) {
+                lifecycleScope.launch {
+                    val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(currentStreamId, streamType) }
+                    if (savedPos > 10_000L) {
+                        exo.seekTo(savedPos)
+                        val m = (savedPos / 1000L) / 60L
+                        val s = (savedPos / 1000L) % 60L
+                        Toast.makeText(this@PlayerActivity, String.format("Retomando de %02d:%02d", m, s), Toast.LENGTH_SHORT).show()
+                    }
                 }
             }
+            exo.playWhenReady = true
         }
-
-        exo.playWhenReady = true
         player = exo
     }
 
     private fun releasePlayer() {
-        player?.release()
-        player = null
+        val app = application as StreamXApp
+        val p = player
+        playerListener?.let { p?.removeListener(it) }
+        playerListener = null
         binding.playerView.player = null
+        player = null
+
+        if (streamType == StreamType.LIVE && isFinishing) {
+            // Keep sharedPlayer alive so MainActivity mini-player resumes with zero reload!
+            app.sharedStreamId = currentStreamId
+        } else if (streamType == StreamType.LIVE) {
+            app.releaseSharedPlayer()
+        } else {
+            p?.release()
+        }
     }
 
     private fun loadShortEpg(streamId: String) {

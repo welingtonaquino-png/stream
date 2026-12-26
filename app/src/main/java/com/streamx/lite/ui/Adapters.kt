@@ -67,7 +67,8 @@ class QuickChannelAdapter(
     private val creds: Credentials,
     private val items: List<StreamItem>,
     private var activeId: String,
-    private val onPick: (StreamItem) -> Unit
+    private val onPick: (StreamItem) -> Unit,
+    private val onLongClickFav: (StreamItem) -> Unit
 ) : RecyclerView.Adapter<QuickChannelAdapter.VH>() {
 
     private val activeJobs = ArrayList<Job>()
@@ -90,9 +91,21 @@ class QuickChannelAdapter(
         val item = items[position]
         holder.epgJob?.cancel()
 
-        holder.binding.root.isSelected = item.streamId == activeId
+        val isActive = item.streamId == activeId
+        holder.binding.root.isSelected = isActive
+        holder.binding.tvQuickLiveDot.visibility = if (isActive) View.VISIBLE else View.GONE
         holder.binding.tvQuickNum.text = String.format("%03d", position + 1)
         holder.binding.tvQuickName.text = item.name
+
+        if (item.iconUrl.isNotBlank()) {
+            holder.binding.ivQuickLogo.load(item.iconUrl) {
+                size(64, 64)
+                placeholder(R.drawable.ic_placeholder_tv)
+                error(R.drawable.ic_placeholder_tv)
+            }
+        } else {
+            holder.binding.ivQuickLogo.setImageResource(R.drawable.ic_placeholder_tv)
+        }
 
         val cached = repo.getCachedEpg(item.streamId)
         if (cached != null) {
@@ -100,7 +113,7 @@ class QuickChannelAdapter(
         } else {
             holder.binding.tvQuickEpg.text = "Ao vivo"
             holder.binding.tvQuickTime.text = ""
-            holder.binding.progressQuickEpg.progress = 0
+            holder.binding.progressQuickEpg.visibility = View.GONE
 
             val job = scope.launch {
                 val epg = repo.getShortEpgNowNext(creds, item.streamId)
@@ -117,6 +130,10 @@ class QuickChannelAdapter(
             cancelPendingLoads()
             onPick(item)
         }
+        holder.binding.root.setOnLongClickListener {
+            onLongClickFav(item)
+            true
+        }
     }
 
     override fun onViewRecycled(holder: VH) {
@@ -131,10 +148,11 @@ class QuickChannelAdapter(
             b.tvQuickEpg.text = now.title
             b.tvQuickTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel}-${now.endLabel}" else ""
             b.progressQuickEpg.progress = now.progressPercent()
+            b.progressQuickEpg.visibility = View.VISIBLE
         } else {
             b.tvQuickEpg.text = "Programação ao vivo"
             b.tvQuickTime.text = ""
-            b.progressQuickEpg.progress = 0
+            b.progressQuickEpg.visibility = View.GONE
         }
     }
 
@@ -183,6 +201,9 @@ class ChannelGuideAdapter(
         super.onBindViewHolder(holder, position, payloads)
     }
 
+    fun findPositionByStreamId(streamId: String): Int =
+        items.indexOfFirst { it.streamId == streamId }
+
     fun updateFavoriteAt(position: Int, isFav: Boolean) {
         if (position in items.indices) {
             items[position] = items[position].copy(isFavorite = isFav)
@@ -225,7 +246,7 @@ class ChannelGuideAdapter(
             } else {
                 holder.binding.tvEpgNow.text = "Sem guia no momento"
                 holder.binding.tvEpgTime.text = ""
-                holder.binding.progressEpg.progress = 0
+                holder.binding.progressEpg.visibility = View.GONE
                 holder.binding.tvEpgNext.text = ""
 
                 holder.epgJob = scope.launch {
@@ -270,10 +291,11 @@ class ChannelGuideAdapter(
             b.tvEpgNow.text = now.title
             b.tvEpgTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
             b.progressEpg.progress = now.progressPercent()
+            b.progressEpg.visibility = View.VISIBLE
         } else {
             b.tvEpgNow.text = "Programação ao vivo"
             b.tvEpgTime.text = ""
-            b.progressEpg.progress = 0
+            b.progressEpg.visibility = View.GONE
         }
 
         val next = epg.next
