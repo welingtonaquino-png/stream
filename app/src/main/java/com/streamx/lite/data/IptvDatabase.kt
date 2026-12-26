@@ -207,6 +207,38 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
+    fun getLiveStreamByIndex(categoryId: String?, zeroBasedIndex: Int): StreamItem? {
+        if (zeroBasedIndex < 0) return null
+        val db = readableDatabase
+        val args = ArrayList<String>()
+        val where = StringBuilder("WHERE type = ? ")
+        args.add(StreamType.LIVE)
+        if (!categoryId.isNullOrBlank() && categoryId != "ALL") {
+            where.append("AND category_id = ? ")
+            args.add(categoryId)
+        }
+        val sql = """
+            SELECT stream_id, name, type, category_id, icon_url, ext
+            FROM streams
+            $where
+            ORDER BY rowid ASC
+            LIMIT 1 OFFSET $zeroBasedIndex
+        """.trimIndent()
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            if (c.moveToFirst()) {
+                return StreamItem(
+                    streamId = c.getString(0),
+                    name = c.getString(1),
+                    type = c.getString(2),
+                    categoryId = c.getString(3),
+                    iconUrl = c.getString(4),
+                    containerExtension = c.getString(5)
+                )
+            }
+        }
+        return null
+    }
+
     fun getAdjacentLiveStream(currentStreamId: String, categoryId: String?, next: Boolean): StreamItem? {
         val db = readableDatabase
         val currentRowId = db.rawQuery(

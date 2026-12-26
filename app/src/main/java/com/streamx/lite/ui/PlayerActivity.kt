@@ -53,6 +53,8 @@ class PlayerActivity : AppCompatActivity() {
     private var triedFallback = false
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
+    private val numberBuffer = StringBuilder()
+    private var numberInputJob: Job? = null
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -155,7 +157,35 @@ class PlayerActivity : AppCompatActivity() {
                 return true
             }
 
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE, KeyEvent.KEYCODE_SPACE -> {
+                    togglePlayPause()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                    player?.play()
+                    binding.playerView.showController()
+                    return true
+                }
+                KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                    player?.pause()
+                    binding.playerView.showController()
+                    return true
+                }
+            }
+
             if (streamType == StreamType.LIVE && !drawerOpen) {
+                val digit = keyCodeToDigit(event.keyCode)
+                if (digit != null) {
+                    onNumberKeyPressed(digit)
+                    return true
+                }
+                if (numberBuffer.isNotEmpty() &&
+                    (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)
+                ) {
+                    commitNumberChannel()
+                    return true
+                }
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
                         zapChannel(next = true)
@@ -178,9 +208,92 @@ class PlayerActivity : AppCompatActivity() {
                         }
                     }
                 }
+            } else if (streamType != StreamType.LIVE) {
+                val topFocused = isTopOverlayFocused()
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> {
+                        seekBy(15_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> {
+                        seekBy(-15_000L)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (!topFocused) {
+                            seekBy(15_000L)
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (!topFocused) {
+                            seekBy(-15_000L)
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_UP -> {
+                        binding.playerView.showController()
+                        binding.btnTracks.requestFocus()
+                        return true
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (topFocused) {
+                            binding.playerView.requestFocus()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (!topFocused) {
+                            togglePlayPause()
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE -> {
+                        togglePlayPause()
+                        return true
+                    }
+                }
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun isTopOverlayFocused(): Boolean {
+        if (binding.topOverlay.visibility != View.VISIBLE) return false
+        val focused = currentFocus ?: return false
+        return focused.id == binding.btnTracks.id ||
+            focused.id == binding.btnSubtitles.id ||
+            focused.id == binding.btnAspect.id ||
+            focused.id == binding.btnExternal.id ||
+            focused.id == binding.btnNextEpisode.id
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        val p = player ?: return
+        val dur = p.duration.takeIf { it > 0 } ?: Long.MAX_VALUE
+        val target = (p.currentPosition + deltaMs).coerceIn(0L, dur)
+        p.seekTo(target)
+        binding.playerView.showController()
+        val label = if (deltaMs > 0) "+15s" else "-15s"
+        binding.tvNumberPad.text = label
+        binding.tvNumberPad.visibility = View.VISIBLE
+        numberInputJob?.cancel()
+        numberInputJob = lifecycleScope.launch {
+            delay(900)
+            if (numberBuffer.isEmpty()) {
+                binding.tvNumberPad.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun togglePlayPause() {
+        val p = player ?: return
+        if (p.isPlaying) {
+            p.pause()
+        } else {
+            p.play()
+        }
+        binding.playerView.showController()
     }
 
     private fun toggleChannelDrawer() {
@@ -215,6 +328,54 @@ class PlayerActivity : AppCompatActivity() {
             val prev = withContext(Dispatchers.IO) { db.getStreamById(prevId, StreamType.LIVE) }
             if (prev != null) {
                 switchToLiveStream(prev)
+            }
+        }
+    }
+
+    private fun keyCodeToDigit(keyCode: Int): Int? = when (keyCode) {
+        KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_NUMPAD_0 -> 0
+        KeyEvent.KEYCODE_1, KeyEvent.KEYCODE_NUMPAD_1 -> 1
+        KeyEvent.KEYCODE_2, KeyEvent.KEYCODE_NUMPAD_2 -> 2
+        KeyEvent.KEYCODE_3, KeyEvent.KEYCODE_NUMPAD_3 -> 3
+        KeyEvent.KEYCODE_4, KeyEvent.KEYCODE_NUMPAD_4 -> 4
+        KeyEvent.KEYCODE_5, KeyEvent.KEYCODE_NUMPAD_5 -> 5
+        KeyEvent.KEYCODE_6, KeyEvent.KEYCODE_NUMPAD_6 -> 6
+        KeyEvent.KEYCODE_7, KeyEvent.KEYCODE_NUMPAD_7 -> 7
+        KeyEvent.KEYCODE_8, KeyEvent.KEYCODE_NUMPAD_8 -> 8
+        KeyEvent.KEYCODE_9, KeyEvent.KEYCODE_NUMPAD_9 -> 9
+        else -> null
+    }
+
+    private fun onNumberKeyPressed(digit: Int) {
+        if (numberBuffer.length >= 4) {
+            numberBuffer.clear()
+        }
+        numberBuffer.append(digit)
+        binding.tvNumberPad.text = numberBuffer.toString()
+        binding.tvNumberPad.visibility = View.VISIBLE
+
+        numberInputJob?.cancel()
+        numberInputJob = lifecycleScope.launch {
+            delay(1500)
+            commitNumberChannel()
+        }
+    }
+
+    private fun commitNumberChannel() {
+        numberInputJob?.cancel()
+        val typed = numberBuffer.toString().toIntOrNull()
+        numberBuffer.clear()
+        binding.tvNumberPad.visibility = View.GONE
+        if (typed == null || typed <= 0) return
+
+        lifecycleScope.launch {
+            val target = withContext(Dispatchers.IO) {
+                db.getLiveStreamByIndex(categoryId, typed - 1)
+            }
+            if (target != null) {
+                switchToLiveStream(target)
+            } else {
+                Toast.makeText(this@PlayerActivity, "Canal $typed não encontrado.", Toast.LENGTH_SHORT).show()
             }
         }
     }

@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 2.1.1). Deixe vazio para usar 2.1.<build>"
+        description: "Versão da Release (ex: 2.2.1). Deixe vazio para usar 2.2.<build>"
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="2.1.${{ github.run_number }}"
+            VER="2.2.${{ github.run_number }}"
           fi
           VER="${VER#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -52,10 +52,9 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="$((200 + ${{ github.run_number }}))"
+            -PappVersionCode="$((220 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
-          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"Atualização StreamX TV %s"}
-'             "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
+          echo "{"version":"${{ steps.ver.outputs.version }}","url":"https://github.com/${{ github.repository }}/releases/download/${{ steps.ver.outputs.tag }}/StreamX-Lite-TV.apk","notes":"StreamX TV ${{ steps.ver.outputs.tag }} — Troca de canal por números + melhorias"}" > version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
