@@ -5,12 +5,20 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.streamx.lite.R
+import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ItemCategoryBinding
-import com.streamx.lite.databinding.ItemStreamBinding
+import com.streamx.lite.databinding.ItemChannelEpgBinding
+import com.streamx.lite.databinding.ItemEpisodeBinding
+import com.streamx.lite.databinding.ItemPosterBinding
 import com.streamx.lite.model.CategoryItem
+import com.streamx.lite.model.Credentials
+import com.streamx.lite.model.EpgNowNext
 import com.streamx.lite.model.EpisodeItem
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
 
 class CategoryAdapter(
     private val onSelect: (CategoryItem) -> Unit
@@ -35,7 +43,7 @@ class CategoryAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
-        holder.binding.tvCategoryName.text = item.name
+        holder.binding.tvCategoryName.text = if (item.count > 0) "${item.name} (${item.count})" else item.name
         holder.binding.tvCategoryName.isSelected = item.id == selectedId
         holder.binding.tvCategoryName.setOnClickListener {
             selectedId = item.id
@@ -47,10 +55,150 @@ class CategoryAdapter(
     override fun getItemCount(): Int = items.size
 }
 
-class StreamAdapter(
+/**
+ * Sky-style Live EPG Channel Guide Adapter.
+ * Lazily fetches Now/Next EPG only for visible rows and cancels jobs on recycle.
+ */
+class ChannelGuideAdapter(
+    private val scope: CoroutineScope,
+    private val repo: XtreamRepository,
+    private val creds: Credentials,
+    private val onFocusChannel: (StreamItem, EpgNowNext?) -> Unit,
+    private val onClickChannel: (StreamItem, EpgNowNext?) -> Unit,
+    private val onToggleFavorite: (StreamItem, Int) -> Unit
+) : RecyclerView.Adapter<ChannelGuideAdapter.VH>() {
+
+    private val items = ArrayList<StreamItem>()
+    private var activeStreamId: String = ""
+
+    fun replaceAll(newItems: List<StreamItem>) {
+        items.clear()
+        items.addAll(newItems)
+        notifyDataSetChanged()
+    }
+
+    fun append(moreItems: List<StreamItem>) {
+        val start = items.size
+        items.addAll(moreItems)
+        notifyItemRangeInserted(start, moreItems.size)
+    }
+
+    fun setActiveStream(streamId: String) {
+        activeStreamId = streamId
+        notifyDataSetChanged()
+    }
+
+    fun updateFavoriteAt(position: Int, isFav: Boolean) {
+        if (position in items.indices) {
+            items[position] = items[position].copy(isFavorite = isFav)
+            notifyItemChanged(position)
+        }
+    }
+
+    inner class VH(val binding: ItemChannelEpgBinding) : RecyclerView.ViewHolder(binding.root) {
+        var epgJob: Job? = null
+    }
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemChannelEpgBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        return VH(b)
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val item = items[position]
+        holder.epgJob?.cancel()
+
+        holder.binding.root.isSelected = item.streamId == activeStreamId
+        holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
+        holder.binding.tvName.text = item.name
+        holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
+
+        if (item.iconUrl.isNotBlank()) {
+            holder.binding.ivLogo.load(item.iconUrl) {
+                size(96, 96)
+                placeholder(R.drawable.ic_placeholder_tv)
+                error(R.drawable.ic_placeholder_tv)
+            }
+        } else {
+            holder.binding.ivLogo.setImageResource(R.drawable.ic_placeholder_tv)
+        }
+
+        if (item.type == StreamType.LIVE) {
+            val cached = repo.getCachedEpg(item.streamId)
+            if (cached != null) {
+                bindEpg(holder.binding, cached)
+            } else {
+                holder.binding.tvEpgNow.text = "Sem guia no momento"
+                holder.binding.tvEpgTime.text = ""
+                holder.binding.progressEpg.progress = 0
+                holder.binding.tvEpgNext.text = ""
+
+                holder.epgJob = scope.launch {
+                    val epg = repo.getShortEpgNowNext(creds, item.streamId)
+                    if (holder.bindingAdapterPosition == position) {
+                        bindEpg(holder.binding, epg)
+                        if (holder.binding.root.hasFocus() || item.streamId == activeStreamId) {
+                            onFocusChannel(item, epg)
+                        }
+                    }
+                }
+            }
+        } else {
+            holder.binding.tvEpgNow.text = if (item.type == StreamType.VOD) "Filme Sob Demanda" else "Série"
+            holder.binding.tvEpgTime.text = item.containerExtension.uppercase()
+            holder.binding.progressEpg.progress = 0
+            holder.binding.tvEpgNext.text = ""
+        }
+
+        holder.binding.root.setOnFocusChangeListener { _, hasFocus ->
+            if (hasFocus) {
+                onFocusChannel(item, repo.getCachedEpg(item.streamId))
+            }
+        }
+        holder.binding.root.setOnClickListener {
+            onClickChannel(item, repo.getCachedEpg(item.streamId))
+        }
+        holder.binding.btnFavorite.setOnClickListener {
+            onToggleFavorite(item, holder.bindingAdapterPosition)
+        }
+    }
+
+    override fun onViewRecycled(holder: VH) {
+        holder.epgJob?.cancel()
+        holder.epgJob = null
+        super.onViewRecycled(holder)
+    }
+
+    private fun bindEpg(b: ItemChannelEpgBinding, epg: EpgNowNext) {
+        val now = epg.now
+        if (now != null) {
+            b.tvEpgNow.text = now.title
+            b.tvEpgTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
+            b.progressEpg.progress = now.progressPercent()
+        } else {
+            b.tvEpgNow.text = "Programação ao vivo"
+            b.tvEpgTime.text = ""
+            b.progressEpg.progress = 0
+        }
+
+        val next = epg.next
+        b.tvEpgNext.text = if (next != null) {
+            "A seguir (${next.startLabel}): ${next.title}"
+        } else {
+            ""
+        }
+    }
+
+    override fun getItemCount(): Int = items.size
+}
+
+/**
+ * Sky On-Demand / Netflix-style Poster Grid Adapter for Movies & Series.
+ */
+class PosterGridAdapter(
     private val onClick: (StreamItem) -> Unit,
     private val onToggleFavorite: (StreamItem, Int) -> Unit
-) : RecyclerView.Adapter<StreamAdapter.VH>() {
+) : RecyclerView.Adapter<PosterGridAdapter.VH>() {
 
     private val items = ArrayList<StreamItem>()
 
@@ -73,36 +221,32 @@ class StreamAdapter(
         }
     }
 
-    inner class VH(val binding: ItemStreamBinding) : RecyclerView.ViewHolder(binding.root)
+    inner class VH(val binding: ItemPosterBinding) : RecyclerView.ViewHolder(binding.root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val b = ItemStreamBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        val b = ItemPosterBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return VH(b)
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
-        holder.binding.tvName.text = item.name
-        holder.binding.tvSubtitle.text = when (item.type) {
-            StreamType.LIVE -> "TV Ao Vivo"
-            StreamType.VOD -> "Filme (${item.containerExtension.uppercase().ifBlank { "MP4" }})"
-            StreamType.SERIES -> "Série"
-            else -> ""
-        }
-        holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
+        holder.binding.tvPosterTitle.text = item.name
+        holder.binding.tvBadge.text = if (item.type == StreamType.SERIES) "SÉRIE"
+            else item.containerExtension.uppercase().ifBlank { "HD" }
+        holder.binding.btnPosterFav.text = if (item.isFavorite) "★" else "☆"
 
         if (item.iconUrl.isNotBlank()) {
-            holder.binding.ivLogo.load(item.iconUrl) {
-                size(120, 120)
+            holder.binding.ivPoster.load(item.iconUrl) {
+                size(180, 270)
                 placeholder(R.drawable.ic_placeholder_tv)
                 error(R.drawable.ic_placeholder_tv)
             }
         } else {
-            holder.binding.ivLogo.setImageResource(R.drawable.ic_placeholder_tv)
+            holder.binding.ivPoster.setImageResource(R.drawable.ic_placeholder_tv)
         }
 
         holder.binding.root.setOnClickListener { onClick(item) }
-        holder.binding.btnFavorite.setOnClickListener {
+        holder.binding.btnPosterFav.setOnClickListener {
             onToggleFavorite(item, holder.bindingAdapterPosition)
         }
     }
@@ -110,26 +254,62 @@ class StreamAdapter(
     override fun getItemCount(): Int = items.size
 }
 
+class SeasonTabAdapter(
+    private val seasons: List<Int>,
+    private val onSelect: (Int) -> Unit
+) : RecyclerView.Adapter<SeasonTabAdapter.VH>() {
+
+    private var selected = seasons.firstOrNull() ?: 1
+
+    inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
+
+    override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+        val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        b.root.layoutParams = RecyclerView.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.MATCH_PARENT
+        ).apply { marginEnd = 8 }
+        return VH(b)
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int) {
+        val season = seasons[position]
+        holder.binding.tvCategoryName.text = "Temporada $season"
+        holder.binding.tvCategoryName.isSelected = season == selected
+        holder.binding.tvCategoryName.setOnClickListener {
+            selected = season
+            notifyDataSetChanged()
+            onSelect(season)
+        }
+    }
+
+    override fun getItemCount(): Int = seasons.size
+}
+
 class EpisodeAdapter(
-    private val items: List<EpisodeItem>,
     private val onClick: (EpisodeItem) -> Unit
 ) : RecyclerView.Adapter<EpisodeAdapter.VH>() {
 
-    inner class VH(val binding: ItemStreamBinding) : RecyclerView.ViewHolder(binding.root)
+    private val items = ArrayList<EpisodeItem>()
+
+    fun submit(list: List<EpisodeItem>) {
+        items.clear()
+        items.addAll(list)
+        notifyDataSetChanged()
+    }
+
+    inner class VH(val binding: ItemEpisodeBinding) : RecyclerView.ViewHolder(binding.root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
-        val b = ItemStreamBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        val b = ItemEpisodeBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return VH(b)
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val ep = items[position]
-        holder.binding.tvName.text = "T${ep.season}E${ep.episodeNum} - ${ep.title}"
-        holder.binding.tvSubtitle.text = "Formato: ${ep.containerExtension.uppercase()}"
-        holder.binding.ivLogo.setImageResource(R.drawable.ic_placeholder_tv)
-        holder.binding.btnFavorite.text = "▶"
+        holder.binding.tvEpTitle.text = "Episódio ${ep.episodeNum} — ${ep.title}"
+        holder.binding.tvEpMeta.text = "Temporada ${ep.season} • ${ep.containerExtension.uppercase()}"
         holder.binding.root.setOnClickListener { onClick(ep) }
-        holder.binding.btnFavorite.setOnClickListener { onClick(ep) }
     }
 
     override fun getItemCount(): Int = items.size

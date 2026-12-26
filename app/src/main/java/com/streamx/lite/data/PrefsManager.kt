@@ -35,8 +35,4 @@ class PrefsManager(context: Context) {
         val saved = prefs.getString("update_repo", null).orEmpty().trim()
         return saved.ifBlank { BuildConfig.GITHUB_REPO }
     }
-
-    fun saveUpdateRepo(repo: String) {
-        prefs.edit().putString("update_repo", repo.trim()).apply()
-    }
 }

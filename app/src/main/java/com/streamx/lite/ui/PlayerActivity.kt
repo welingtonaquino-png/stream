@@ -70,6 +70,7 @@ class PlayerActivity : AppCompatActivity() {
         categoryId = intent.getStringExtra("category_id") ?: "ALL"
 
         binding.tvPlayerTitle.text = title
+        binding.tvLiveBadge.visibility = if (streamType == StreamType.LIVE) View.VISIBLE else View.GONE
 
         binding.playerView.setControllerVisibilityListener(
             androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility ->
@@ -85,6 +86,14 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnTracks.setOnClickListener {
             val p = player ?: return@setOnClickListener
             TrackSelectionDialogBuilder(this, "Áudio", p, C.TRACK_TYPE_AUDIO)
+                .setAllowAdaptiveSelections(false)
+                .build()
+                .show()
+        }
+
+        binding.btnSubtitles.setOnClickListener {
+            val p = player ?: return@setOnClickListener
+            TrackSelectionDialogBuilder(this, "Legendas", p, C.TRACK_TYPE_TEXT)
                 .setAllowAdaptiveSelections(false)
                 .build()
                 .show()
@@ -128,7 +137,7 @@ class PlayerActivity : AppCompatActivity() {
             triedFallback = false
 
             binding.tvPlayerTitle.text = adjacent.name
-            binding.tvEpgNow.visibility = View.GONE
+            binding.epgOverlayBox.visibility = View.GONE
             binding.playerView.showController()
 
             player?.apply {
@@ -156,18 +165,13 @@ class PlayerActivity : AppCompatActivity() {
         val app = application as StreamXApp
 
         val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(
-                8_000,
-                20_000,
-                1_500,
-                3_000
-            )
+            .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
             .setTargetBufferBytes(12 * 1024 * 1024)
             .setPrioritizeTimeOverSizeThresholds(false)
             .build()
 
         val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-            .setUserAgent("StreamXLiteTV/1.0 (Android)")
+            .setUserAgent("StreamXLiteTV/2.0 (Android)")
 
         val exo = ExoPlayer.Builder(this)
             .setLoadControl(loadControl)
@@ -208,10 +212,14 @@ class PlayerActivity : AppCompatActivity() {
         val creds = PrefsManager(this).getCredentials() ?: return
         val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
         lifecycleScope.launch {
-            val now = repo.getShortEpgNow(creds, streamId)
-            if (!now.isNullOrBlank()) {
-                binding.tvEpgNow.text = "Agora: $now"
-                binding.tvEpgNow.visibility = View.VISIBLE
+            val epg = repo.getShortEpgNowNext(creds, streamId)
+            val now = epg.now
+            if (now != null) {
+                binding.tvEpgNow.text = "Agora: ${now.title}"
+                binding.tvEpgTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
+                binding.progressPlayerEpg.progress = now.progressPercent()
+                binding.tvEpgNext.text = epg.next?.let { "A seguir (${it.startLabel}): ${it.title}" }.orEmpty()
+                binding.epgOverlayBox.visibility = View.VISIBLE
             }
         }
     }

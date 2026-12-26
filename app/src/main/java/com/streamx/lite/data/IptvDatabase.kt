@@ -76,12 +76,17 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
     fun getCategories(type: String): List<CategoryItem> {
         val list = ArrayList<CategoryItem>()
         val db = readableDatabase
-        db.rawQuery(
-            "SELECT id, name FROM categories WHERE type = ? ORDER BY name ASC",
-            arrayOf(type)
-        ).use { c ->
+        val sql = """
+            SELECT c.id, c.name, COUNT(s.stream_id) AS cnt
+            FROM categories c
+            LEFT JOIN streams s ON s.type = c.type AND s.category_id = c.id
+            WHERE c.type = ?
+            GROUP BY c.id, c.name
+            ORDER BY c.name ASC
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(type)).use { c ->
             while (c.moveToNext()) {
-                list.add(CategoryItem(c.getString(0), c.getString(1), type))
+                list.add(CategoryItem(c.getString(0), c.getString(1), type, c.getInt(2)))
             }
         }
         return list
@@ -144,9 +149,6 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
-    /**
-     * Used for instant TV remote UP/DOWN channel zapping with zero RAM overhead.
-     */
     fun getAdjacentLiveStream(currentStreamId: String, categoryId: String?, next: Boolean): StreamItem? {
         val db = readableDatabase
         val currentRowId = db.rawQuery(

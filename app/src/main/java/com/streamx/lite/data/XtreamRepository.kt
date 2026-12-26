@@ -2,23 +2,45 @@ package com.streamx.lite.data
 
 import android.database.sqlite.SQLiteStatement
 import android.util.Base64
+import android.util.LruCache
+import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
 import com.streamx.lite.model.Credentials
+import com.streamx.lite.model.EpgNowNext
+import com.streamx.lite.model.EpgProgram
 import com.streamx.lite.model.EpisodeItem
 import com.streamx.lite.model.SeriesDetails
 import com.streamx.lite.model.StreamType
+import com.streamx.lite.model.VodDetails
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import java.io.InputStreamReader
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class XtreamRepository(
     private val client: OkHttpClient,
     private val db: IptvDatabase
 ) {
+
+    companion object {
+        // Shared tiny LRU cache (~50 KB) for EPG Now/Next so scrolling is instant & zero-lag
+        private val epgCache = LruCache<String, EpgNowNext>(250)
+        private val epgSemaphore = Semaphore(3)
+        private const val EPG_TTL_MS = 10 * 60 * 1000L
+    }
+
+    fun getCachedEpg(streamId: String): EpgNowNext? {
+        val entry = epgCache.get(streamId) ?: return null
+        return if (System.currentTimeMillis() - entry.fetchedAtMs < EPG_TTL_MS) entry else null
+    }
 
     suspend fun authenticate(creds: Credentials): Result<String> = withContext(Dispatchers.IO) {
         try {
@@ -48,6 +70,7 @@ class XtreamRepository(
         onProgress: (String) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
         try {
+            epgCache.evictAll()
             db.clearCatalog()
 
             onProgress("Sincronizando categorias Ao Vivo...")
@@ -178,25 +201,88 @@ class XtreamRepository(
         }
     }
 
-    suspend fun getShortEpgNow(creds: Credentials, streamId: String): String? = withContext(Dispatchers.IO) {
-        try {
-            val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=1")
-            val req = Request.Builder().url(url).build()
-            client.newCall(req).execute().use { resp ->
-                if (!resp.isSuccessful) return@withContext null
-                val body = resp.body?.string() ?: return@withContext null
-                val root = JsonParser.parseString(body).asJsonObject
-                val listings = root.getAsJsonArray("epg_listings") ?: return@withContext null
-                if (listings.size() == 0) return@withContext null
-                val first = listings[0].asJsonObject
-                val encodedTitle = first.get("title")?.asString ?: return@withContext null
-                val decoded = String(Base64.decode(encodedTitle, Base64.DEFAULT), Charsets.UTF_8)
-                decoded.trim().takeIf { it.isNotEmpty() }
+    /**
+     * Fetches current & next EPG program for a channel with concurrency throttling + LRU caching.
+     */
+    suspend fun getShortEpgNowNext(creds: Credentials, streamId: String): EpgNowNext =
+        withContext(Dispatchers.IO) {
+            getCachedEpg(streamId)?.let { return@withContext it }
+
+            epgSemaphore.withPermit {
+                getCachedEpg(streamId)?.let { return@withPermit it }
+                val result = try {
+                    val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=2")
+                    val req = Request.Builder().url(url).build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            EpgNowNext(null, null)
+                        } else {
+                            val body = resp.body?.string().orEmpty()
+                            val root = JsonParser.parseString(body).asJsonObject
+                            val listings = root.getAsJsonArray("epg_listings")
+                            if (listings == null || listings.size() == 0) {
+                                EpgNowNext(null, null)
+                            } else {
+                                val nowProg = parseEpgItem(listings[0].asJsonObject)
+                                val nextProg = if (listings.size() > 1) parseEpgItem(listings[1].asJsonObject) else null
+                                EpgNowNext(nowProg, nextProg)
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    EpgNowNext(null, null)
+                }
+                epgCache.put(streamId, result)
+                result
             }
+        }
+
+    private fun parseEpgItem(obj: JsonObject): EpgProgram? {
+        val rawTitle = obj.get("title")?.asString ?: return null
+        val title = decodeBase64Safe(rawTitle).ifBlank { return null }
+        val desc = decodeBase64Safe(obj.get("description")?.asString.orEmpty())
+        val startSec = obj.get("start_timestamp")?.asString?.toLongOrNull() ?: 0L
+        val endSec = obj.get("stop_timestamp")?.asString?.toLongOrNull() ?: 0L
+        val startMs = startSec * 1000L
+        val endMs = endSec * 1000L
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        val startLabel = if (startMs > 0L) fmt.format(Date(startMs)) else ""
+        val endLabel = if (endMs > 0L) fmt.format(Date(endMs)) else ""
+        return EpgProgram(title, desc, startMs, endMs, startLabel, endLabel)
+    }
+
+    private fun decodeBase64Safe(input: String): String {
+        if (input.isBlank()) return ""
+        return try {
+            String(Base64.decode(input, Base64.DEFAULT), Charsets.UTF_8).trim()
         } catch (_: Exception) {
-            null
+            input.trim()
         }
     }
+
+    suspend fun getVodDetails(creds: Credentials, vodId: String): VodDetails? =
+        withContext(Dispatchers.IO) {
+            try {
+                val url = creds.apiUrl("get_vod_info", "&vod_id=$vodId")
+                val req = Request.Builder().url(url).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) return@withContext null
+                    val body = resp.body?.string().orEmpty()
+                    val root = JsonParser.parseString(body).asJsonObject
+                    val info = root.getAsJsonObject("info") ?: return@withContext null
+                    VodDetails(
+                        plot = info.get("plot")?.asString.orEmpty().ifBlank {
+                            info.get("description")?.asString.orEmpty()
+                        },
+                        year = info.get("releasedate")?.asString.orEmpty().take(4),
+                        duration = info.get("duration")?.asString.orEmpty(),
+                        rating = info.get("rating")?.asString.orEmpty()
+                    )
+                }
+            } catch (_: Exception) {
+                null
+            }
+        }
 
     suspend fun getSeriesDetails(creds: Credentials, seriesId: String): Result<SeriesDetails> =
         withContext(Dispatchers.IO) {

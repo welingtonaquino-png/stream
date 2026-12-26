@@ -10,7 +10,7 @@
         android:id="@+id/tvSeriesTitle"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:textColor="@color/accent"
+        android:textColor="@color/sky_blue"
         android:textSize="22sp"
         android:textStyle="bold" />
 
@@ -19,11 +19,17 @@
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_marginTop="6dp"
-        android:layout_marginBottom="12dp"
+        android:layout_marginBottom="10dp"
         android:ellipsize="end"
         android:maxLines="3"
         android:textColor="@color/text_secondary"
         android:textSize="13sp" />
+
+    <androidx.recyclerview.widget.RecyclerView
+        android:id="@+id/rvSeasons"
+        android:layout_width="match_parent"
+        android:layout_height="40dp"
+        android:layout_marginBottom="8dp" />
 
     <ProgressBar
         android:id="@+id/progressSeries"

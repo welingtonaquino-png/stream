@@ -14,81 +14,152 @@
         app:show_buffering="when_playing"
         app:use_controller="true" />
 
-    <!-- Top Overlay Controls -->
+    <!-- SKY-STYLE TOP OSD BANNER -->
     <LinearLayout
         android:id="@+id/topOverlay"
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
-        android:background="#B3000000"
-        android:gravity="center_vertical"
-        android:orientation="horizontal"
-        android:paddingHorizontal="16dp"
-        android:paddingVertical="10dp">
+        android:background="#CC070C17"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingVertical="12dp">
 
         <LinearLayout
-            android:layout_width="0dp"
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_weight="1"
-            android:orientation="vertical">
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <TextView
-                android:id="@+id/tvPlayerTitle"
-                android:layout_width="match_parent"
+                android:id="@+id/tvLiveBadge"
+                android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
-                android:ellipsize="end"
-                android:maxLines="1"
-                android:textColor="@color/text_primary"
-                android:textSize="16sp"
+                android:layout_marginEnd="10dp"
+                android:background="@drawable/bg_live_badge"
+                android:paddingHorizontal="7dp"
+                android:paddingVertical="2dp"
+                android:text="AO VIVO"
+                android:textColor="#FFFFFF"
+                android:textSize="11sp"
                 android:textStyle="bold" />
 
             <TextView
-                android:id="@+id/tvEpgNow"
-                android:layout_width="match_parent"
+                android:id="@+id/tvPlayerTitle"
+                android:layout_width="0dp"
                 android:layout_height="wrap_content"
+                android:layout_weight="1"
                 android:ellipsize="end"
                 android:maxLines="1"
-                android:textColor="@color/accent"
-                android:textSize="13sp"
-                android:visibility="gone" />
+                android:textColor="@color/text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnTracks"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="@string/tracks"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnSubtitles"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="@string/subtitles"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnAspect"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="@string/aspect_ratio"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnExternal"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="36dp"
+                android:focusable="true"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="@string/open_external"
+                android:textAllCaps="false"
+                android:textColor="@color/sky_cyan"
+                android:textSize="13sp" />
         </LinearLayout>
 
-        <Button
-            android:id="@+id/btnTracks"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:focusable="true"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="@string/tracks"
-            android:textAllCaps="false"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+        <!-- Live EPG Row inside Player -->
+        <LinearLayout
+            android:id="@+id/epgOverlayBox"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:orientation="vertical"
+            android:visibility="gone">
 
-        <Button
-            android:id="@+id/btnAspect"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:focusable="true"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="@string/aspect_ratio"
-            android:textAllCaps="false"
-            android:textColor="@color/text_primary"
-            android:textSize="13sp" />
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnExternal"
-            style="?android:attr/borderlessButtonStyle"
-            android:layout_width="wrap_content"
-            android:layout_height="38dp"
-            android:focusable="true"
-            android:minWidth="0dp"
-            android:paddingHorizontal="10dp"
-            android:text="@string/open_external"
-            android:textAllCaps="false"
-            android:textColor="@color/accent"
-            android:textSize="13sp" />
+                <TextView
+                    android:id="@+id/tvEpgNow"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:ellipsize="end"
+                    android:maxLines="1"
+                    android:textColor="@color/sky_cyan"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvEpgTime"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+
+            <ProgressBar
+                android:id="@+id/progressPlayerEpg"
+                style="?android:attr/progressBarStyleHorizontal"
+                android:layout_width="match_parent"
+                android:layout_height="4dp"
+                android:layout_marginTop="4dp"
+                android:max="100"
+                android:progress="0"
+                android:progressDrawable="@drawable/progress_sky" />
+
+            <TextView
+                android:id="@+id/tvEpgNext"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="3dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:textColor="@color/text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

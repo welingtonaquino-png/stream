@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 1.0.1). Deixe vazio para usar 1.0.<build>"
+        description: "Versão da Release (ex: 2.0.1). Deixe vazio para usar 2.0.<build>"
         required: false
         default: ""
 
@@ -41,7 +41,7 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
           else
-            VER="1.0.${{ github.run_number }}"
+            VER="2.0.${{ github.run_number }}"
           fi
           VER="${VER#v}"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
@@ -52,7 +52,7 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="${{ github.run_number }}"
+            -PappVersionCode="$((100 + ${{ github.run_number }}))"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
 
       - name: Upload APK Artifact
@@ -66,5 +66,5 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: StreamX Lite TV ${{ steps.ver.outputs.tag }}
-          body: "Atualização automática StreamX Lite TV ${{ steps.ver.outputs.tag }}"
+          body: "Interface estilo SKY com grade EPG ao vivo, mini-player integrado e grade de filmes/séries."
           files: StreamX-Lite-TV.apk

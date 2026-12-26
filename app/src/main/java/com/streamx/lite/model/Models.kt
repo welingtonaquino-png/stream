@@ -42,7 +42,8 @@ data class Credentials(
 data class CategoryItem(
     val id: String,
     val name: String,
-    val type: String
+    val type: String,
+    val count: Int = 0
 )
 
 data class StreamItem(
@@ -53,6 +54,27 @@ data class StreamItem(
     val iconUrl: String,
     val containerExtension: String,
     val isFavorite: Boolean = false
+)
+
+data class EpgProgram(
+    val title: String,
+    val description: String,
+    val startMs: Long,
+    val endMs: Long,
+    val startLabel: String,
+    val endLabel: String
+) {
+    fun progressPercent(nowMs: Long = System.currentTimeMillis()): Int {
+        if (startMs <= 0L || endMs <= startMs) return 0
+        val pct = ((nowMs - startMs) * 100L / (endMs - startMs)).toInt()
+        return pct.coerceIn(0, 100)
+    }
+}
+
+data class EpgNowNext(
+    val now: EpgProgram?,
+    val next: EpgProgram?,
+    val fetchedAtMs: Long = System.currentTimeMillis()
 )
 
 data class EpisodeItem(
@@ -66,6 +88,13 @@ data class EpisodeItem(
 data class SeriesDetails(
     val plot: String,
     val episodes: List<EpisodeItem>
+)
+
+data class VodDetails(
+    val plot: String,
+    val year: String,
+    val duration: String,
+    val rating: String
 )
 
 data class UpdateInfo(

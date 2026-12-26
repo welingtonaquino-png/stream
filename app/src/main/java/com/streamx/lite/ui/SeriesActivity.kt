@@ -12,12 +12,14 @@ import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivitySeriesBinding
+import com.streamx.lite.model.EpisodeItem
 import com.streamx.lite.model.StreamType
 import kotlinx.coroutines.launch
 
 class SeriesActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivitySeriesBinding
+    private var allEpisodes: List<EpisodeItem> = emptyList()
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -32,7 +34,19 @@ class SeriesActivity : AppCompatActivity() {
         val seriesName = intent.getStringExtra("series_name").orEmpty()
 
         binding.tvSeriesTitle.text = seriesName
+        binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
+
+        val epAdapter = EpisodeAdapter { ep ->
+            val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
+            val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
+                putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
+                putExtra("url", url)
+                putExtra("stream_type", StreamType.SERIES)
+            }
+            startActivity(i)
+        }
+        binding.rvEpisodes.adapter = epAdapter
 
         val repo = XtreamRepository((application as StreamXApp).okHttpClient, IptvDatabase(this))
         lifecycleScope.launch {
@@ -40,15 +54,15 @@ class SeriesActivity : AppCompatActivity() {
             binding.progressSeries.visibility = View.GONE
 
             res.onSuccess { details ->
-                binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione um episódio:" }
-                binding.rvEpisodes.adapter = EpisodeAdapter(details.episodes) { ep ->
-                    val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
-                    val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
-                        putExtra("title", "$seriesName - T${ep.season}E${ep.episodeNum}")
-                        putExtra("url", url)
-                        putExtra("stream_type", StreamType.SERIES)
-                    }
-                    startActivity(i)
+                binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione a temporada e o episódio:" }
+                allEpisodes = details.episodes
+                val seasons = allEpisodes.map { it.season }.distinct().sorted()
+                binding.rvSeasons.adapter = SeasonTabAdapter(seasons) { selectedSeason ->
+                    epAdapter.submit(allEpisodes.filter { it.season == selectedSeason })
+                }
+                val firstSeason = seasons.firstOrNull()
+                if (firstSeason != null) {
+                    epAdapter.submit(allEpisodes.filter { it.season == firstSeason })
                 }
             }.onFailure { err ->
                 Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()

@@ -31,13 +31,13 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .allowHardware(false)
             .memoryCache {
                 MemoryCache.Builder(this)
-                    .maxSizePercent(0.12)
+                    .maxSizePercent(0.14)
                     .build()
             }
             .diskCache {
                 DiskCache.Builder()
                     .directory(cacheDir.resolve("img_cache"))
-                    .maxSizeBytes(30L * 1024L * 1024L)
+                    .maxSizeBytes(35L * 1024L * 1024L)
                     .build()
             }
             .crossfade(false)

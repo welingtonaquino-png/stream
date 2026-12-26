@@ -2,8 +2,8 @@ package com.streamx.lite.updater
 
 import android.app.Activity
 import android.content.Intent
-import android.widget.ProgressBar
 import android.widget.LinearLayout
+import android.widget.ProgressBar
 import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -20,12 +20,6 @@ import okhttp3.Request
 import java.io.File
 import java.io.FileOutputStream
 
-/**
- * Self-updater via GitHub Releases:
- * - Queries https://api.github.com/repos/{owner}/{repo}/releases/latest
- * - Compares semantic versions against BuildConfig.VERSION_NAME
- * - Streams APK to cacheDir (8 KB buffer, low RAM) and launches Android installer
- */
 class AppUpdater(
     private val activity: Activity,
     private val client: OkHttpClient
@@ -38,11 +32,7 @@ class AppUpdater(
     ) {
         if (repo.isBlank() || !repo.contains("/")) {
             if (!silentIfUpToDate) {
-                Toast.makeText(
-                    activity,
-                    "Repositório de atualização não configurado.",
-                    Toast.LENGTH_SHORT
-                ).show()
+                Toast.makeText(activity, "Repositório de atualização não configurado.", Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -51,11 +41,7 @@ class AppUpdater(
             val info = fetchLatestRelease(repo)
             if (info == null) {
                 if (!silentIfUpToDate) {
-                    Toast.makeText(
-                        activity,
-                        "Não foi possível checar atualizações agora.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    Toast.makeText(activity, "Não foi possível checar atualizações agora.", Toast.LENGTH_SHORT).show()
                 }
                 return@launch
             }
@@ -140,7 +126,7 @@ class AppUpdater(
         container.addView(progressBar)
 
         val dialog = AlertDialog.Builder(activity)
-            .setTitle("Baixando StreamX Lite TV")
+            .setTitle("Baixando StreamX TV")
             .setView(container)
             .setCancelable(false)
             .create()
