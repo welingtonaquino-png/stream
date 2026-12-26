@@ -1,0 +1,59 @@
+package com.streamx.lite.ui
+
+import android.content.Intent
+import android.os.Bundle
+import android.view.View
+import android.widget.Toast
+import androidx.appcompat.app.AppCompatActivity
+import androidx.lifecycle.lifecycleScope
+import androidx.recyclerview.widget.LinearLayoutManager
+import com.streamx.lite.StreamXApp
+import com.streamx.lite.data.IptvDatabase
+import com.streamx.lite.data.PrefsManager
+import com.streamx.lite.data.XtreamRepository
+import com.streamx.lite.databinding.ActivitySeriesBinding
+import com.streamx.lite.model.StreamType
+import kotlinx.coroutines.launch
+
+class SeriesActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivitySeriesBinding
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivitySeriesBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        val creds = PrefsManager(this).getCredentials() ?: run {
+            finish()
+            return
+        }
+        val seriesId = intent.getStringExtra("series_id").orEmpty()
+        val seriesName = intent.getStringExtra("series_name").orEmpty()
+
+        binding.tvSeriesTitle.text = seriesName
+        binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
+
+        val repo = XtreamRepository((application as StreamXApp).okHttpClient, IptvDatabase(this))
+        lifecycleScope.launch {
+            val res = repo.getSeriesDetails(creds, seriesId)
+            binding.progressSeries.visibility = View.GONE
+
+            res.onSuccess { details ->
+                binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione um episódio:" }
+                binding.rvEpisodes.adapter = EpisodeAdapter(details.episodes) { ep ->
+                    val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
+                    val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
+                        putExtra("title", "$seriesName - T${ep.season}E${ep.episodeNum}")
+                        putExtra("url", url)
+                        putExtra("stream_type", StreamType.SERIES)
+                    }
+                    startActivity(i)
+                }
+            }.onFailure { err ->
+                Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
+                finish()
+            }
+        }
+    }
+}

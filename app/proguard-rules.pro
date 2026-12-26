@@ -1,0 +1,3 @@
+-keep class com.streamx.lite.model.** { *; }
+-dontwarn okhttp3.**
+-dontwarn okio.**
