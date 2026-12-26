@@ -142,13 +142,10 @@ class AppUpdater(
 
     private fun showUpdateDialog(scope: CoroutineScope, info: UpdateInfo) {
         val msg = buildString {
-            append("Nova versão disponível: v${info.versionName}
-")
+            append("Nova versão disponível: v${info.versionName}\n")
             append("Versão atual: v${BuildConfig.VERSION_NAME}")
             if (info.releaseNotes.isNotBlank()) {
-                append("
-
-${info.releaseNotes}")
+                append("\n\n${info.releaseNotes}")
             }
         }
 
