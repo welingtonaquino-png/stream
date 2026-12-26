@@ -87,17 +87,58 @@ class StreamXApp : Application(), ImageLoaderFactory {
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                // Downmix multichannel (3ch/4ch/5ch/5.1/7.1) to 2.0 stereo PCM so HDMI never goes silent
-                val mixer = ChannelMixingAudioProcessor().apply {
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(3, 2))
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(4, 2))
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(5, 2))
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(6, 2))
-                    putChannelMixingMatrix(ChannelMixingMatrix.create(8, 2))
+                // Explicit ITU-R BS.775 stereo downmix matrices (avoids UnsupportedOperationException in Media3 ChannelMixingMatrix.create)
+                val processors = try {
+                    val mixer = ChannelMixingAudioProcessor().apply {
+                        // 3ch (L, R, C) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(3, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.707f
+                        )))
+                        // 4ch (L, R, Ls, Rs) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(4, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.0f,
+                            0.0f, 0.707f
+                        )))
+                        // 5ch (L, R, C, Ls, Rs) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(5, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.707f,
+                            0.707f, 0.0f,
+                            0.0f, 0.707f
+                        )))
+                        // 6ch / 5.1 (L, R, C, LFE, Ls, Rs) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(6, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.707f,
+                            0.0f, 0.0f,
+                            0.707f, 0.0f,
+                            0.0f, 0.707f
+                        )))
+                        // 8ch / 7.1 (L, R, C, LFE, Ls, Rs, Lb, Rb) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(8, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.707f,
+                            0.0f, 0.0f,
+                            0.707f, 0.0f,
+                            0.0f, 0.707f,
+                            0.5f, 0.0f,
+                            0.0f, 0.5f
+                        )))
+                    }
+                    arrayOf<androidx.media3.common.audio.AudioProcessor>(mixer)
+                } catch (_: Throwable) {
+                    emptyArray()
                 }
                 return DefaultAudioSink.Builder(context)
                     .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                    .setAudioProcessors(arrayOf(mixer))
+                    .setAudioProcessors(processors)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
@@ -115,7 +156,11 @@ class StreamXApp : Application(), ImageLoaderFactory {
             ) {
                 // Explicitly register FFmpeg audio renderer FIRST (AC-3, E-AC-3, DTS, TrueHD, Opus, FLAC, MP2, AAC)
                 // Video still uses hardware MediaCodec for full smoothness
-                out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                try {
+                    out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                } catch (_: Throwable) {
+                    // Fallback gracefully if native FFmpeg library fails to load on exotic ABI
+                }
                 super.buildAudioRenderers(
                     context,
                     EXTENSION_RENDERER_MODE_OFF,

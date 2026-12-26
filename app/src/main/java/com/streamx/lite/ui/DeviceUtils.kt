@@ -24,10 +24,14 @@ object DeviceUtils {
     }
 
     fun applyOrientationForDevice(activity: Activity) {
-        activity.requestedOrientation = if (isTv(activity)) {
-            ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-        } else {
-            ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        try {
+            activity.requestedOrientation = if (isTv(activity)) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        } catch (_: Exception) {
+            // Safe ignore on Android 8.0 boxes that restrict requestedOrientation
         }
     }
 }
