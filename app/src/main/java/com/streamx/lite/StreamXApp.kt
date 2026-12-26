@@ -141,7 +141,6 @@ class StreamXApp : Application(), ImageLoaderFactory {
         val maxH = PrefsManager(this).getMaxVideoHeight()
         val builder = exo.trackSelectionParameters.buildUpon()
             .setPreferredAudioLanguages("pt", "por", "pt-BR")
-            .setExceedAudioConstraintsIfNecessary(true)
         if (maxH > 0) {
             builder.setMaxVideoSize(Int.MAX_VALUE, maxH)
         } else {
