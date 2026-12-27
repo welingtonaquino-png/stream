@@ -217,7 +217,7 @@ class PlayerActivity : AppCompatActivity() {
             AlertDialog.Builder(this@PlayerActivity)
                 .setTitle("Últimos Canais Assistidos")
                 .setItems(names) { _, which ->
-                    list.getOrNull(which)?.let { ch -> switchLiveChannel(ch) }
+                    list.getOrNull(which)?.let { ch -> switchToLiveStream(ch) }
                 }
                 .setNegativeButton("Fechar", null)
                 .show()

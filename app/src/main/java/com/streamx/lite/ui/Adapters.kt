@@ -147,8 +147,6 @@ class QuickChannelAdapter(
     override fun onViewRecycled(holder: VH) {
         holder.epgJob?.cancel()
         holder.epgJob = null
-        holder.logoJob?.cancel()
-        holder.logoJob = null
         super.onViewRecycled(holder)
     }
 
@@ -312,6 +310,8 @@ class ChannelGuideAdapter(
     override fun onViewRecycled(holder: VH) {
         holder.epgJob?.cancel()
         holder.epgJob = null
+        holder.logoJob?.cancel()
+        holder.logoJob = null
         super.onViewRecycled(holder)
     }
 
