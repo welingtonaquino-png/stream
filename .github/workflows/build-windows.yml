@@ -1,0 +1,110 @@
+name: Build & Release Welington IPTV Windows Portable (Rust)
+
+on:
+  push:
+    tags: [ "win-v*" ]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Versão Windows (ex: 1.0.0)"
+        required: false
+        default: "1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "windows-rust -> target"
+
+      - name: Resolve Windows version
+        id: ver
+        shell: pwsh
+        run: |
+          if ("${{ github.event_name }}" -eq "workflow_dispatch" -and "${{ github.event.inputs.version }}" -ne "") {
+            $ver = "${{ github.event.inputs.version }}"
+          } elseif ("${{ github.ref }}" -like "refs/tags/win-v*") {
+            $ver = "${{ github.ref }}".Replace("refs/tags/win-v", "")
+          } else {
+            $ver = "1.0.${{ github.run_number }}"
+          }
+          $ver = $ver.TrimStart("v")
+          "version=$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+          "tag=win-v$ver" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+
+      - name: Build Rust Windows Executable
+        working-directory: windows-rust
+        run: cargo build --release
+
+      - name: Download portable mpv & assemble Portable ZIP
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.ver.outputs.version }}"
+          $stage = "dist/WelingtonIPTV-Portable"
+          New-Item -ItemType Directory -Force -Path "$stage/mpv" | Out-Null
+
+          Copy-Item "windows-rust/target/release/welington-iptv.exe" "$stage/WelingtonIPTV.exe"
+
+          # Fetch latest portable mpv x86_64 build from shinchiro/mpv-winbuild-cmake
+          $headers = @{ "User-Agent" = "WelingtonIPTV-Builder" }
+          $rel = Invoke-RestMethod -Uri "https://api.github.com/repos/shinchiro/mpv-winbuild-cmake/releases/latest" -Headers $headers
+          $asset = $rel.assets | Where-Object { $_.name -match "^mpv-x86_64-\d{8}-git-.*\.7z$" -and $_.name -notmatch "v3" } | Select-Object -First 1
+          if (-not $asset) {
+            $asset = $rel.assets | Where-Object { $_.name -match "^mpv-x86_64-.*\.7z$" } | Select-Object -First 1
+          }
+          if (-not $asset) {
+            throw "Nao foi possivel localizar o pacote mpv-x86_64 no GitHub."
+          }
+
+          Write-Host "Baixando $($asset.name)..."
+          Invoke-WebRequest -Uri $asset.browser_download_url -OutFile "mpv.7z" -Headers $headers
+          7z x "mpv.7z" -o"mpv_extract" -y | Out-Null
+
+          $mpvExe = Get-ChildItem -Path "mpv_extract" -Filter "mpv.exe" -Recurse | Select-Object -First 1
+          if (-not $mpvExe) {
+            throw "mpv.exe nao encontrado dentro do arquivo baixado."
+          }
+          Copy-Item (Join-Path $mpvExe.DirectoryName "*") "$stage/mpv/" -Recurse -Force
+
+          @(
+            "Welington IPTV Player - Windows Portatil v$ver",
+            "================================================",
+            "1. Extraia esta pasta em qualquer lugar (PC ou pen drive).",
+            "2. Execute WelingtonIPTV.exe (nao precisa instalar nada).",
+            "3. Suas configuracoes e cache ficam salvos na subpasta data\.",
+            "4. Atalhos no player (mpv):",
+            "   F = Tela cheia | Espaco = Pausar | M = Mudo",
+            "   # = Trocar audio | J = Trocar legenda | S = Print"
+          ) | Set-Content -Path "$stage/LEIA-ME.txt" -Encoding UTF8
+
+          $zipName = "Welington-IPTV-Windows-Portable-v$ver.zip"
+          Compress-Archive -Path "$stage/*" -DestinationPath $zipName -Force
+          "zip_name=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append
+        id: pkg
+
+      - name: Upload Windows Portable Artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Welington-IPTV-Windows-Portable-v${{ steps.ver.outputs.version }}
+          path: ${{ steps.pkg.outputs.zip_name }}
+
+      - name: Publish GitHub Release (keeps Android Latest untouched)
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.ver.outputs.tag }}
+          name: Welington IPTV Windows Portátil v${{ steps.ver.outputs.version }}
+          make_latest: false
+          body: "Versão portátil para Windows 10/11 em Rust + mpv embutido (sem instalador). Extraia o ZIP e abra WelingtonIPTV.exe."
+          files: ${{ steps.pkg.outputs.zip_name }}
