@@ -90,6 +90,12 @@ class StreamXApp : Application(), ImageLoaderFactory {
                 // Explicit ITU-R BS.775 stereo downmix matrices (avoids UnsupportedOperationException in Media3 ChannelMixingMatrix.create)
                 val processors = try {
                     val mixer = ChannelMixingAudioProcessor().apply {
+                        // 1ch (Mono) & 2ch (Stereo) identity matrices (zero-overhead passthrough; required so onConfigure never throws UnhandledAudioFormatException)
+                        putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(1.0f)))
+                        putChannelMixingMatrix(ChannelMixingMatrix(2, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f
+                        )))
                         // 3ch (L, R, C) -> 2.0
                         putChannelMixingMatrix(ChannelMixingMatrix(3, 2, floatArrayOf(
                             1.0f, 0.0f,
@@ -119,6 +125,16 @@ class StreamXApp : Application(), ImageLoaderFactory {
                             0.0f, 0.0f,
                             0.707f, 0.0f,
                             0.0f, 0.707f
+                        )))
+                        // 7ch / 6.1 (L, R, C, LFE, Ls, Rs, Cs) -> 2.0
+                        putChannelMixingMatrix(ChannelMixingMatrix(7, 2, floatArrayOf(
+                            1.0f, 0.0f,
+                            0.0f, 1.0f,
+                            0.707f, 0.707f,
+                            0.0f, 0.0f,
+                            0.707f, 0.0f,
+                            0.0f, 0.707f,
+                            0.5f, 0.5f
                         )))
                         // 8ch / 7.1 (L, R, C, LFE, Ls, Rs, Lb, Rb) -> 2.0
                         putChannelMixingMatrix(ChannelMixingMatrix(8, 2, floatArrayOf(
