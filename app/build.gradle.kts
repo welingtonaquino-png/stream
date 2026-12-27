@@ -4,8 +4,8 @@ plugins {
 }
 
 val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "4.0.0"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 400
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "4.1.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 410
 
 android {
     namespace = "com.streamx.lite"
@@ -98,4 +98,10 @@ dependencies {
 
     // Lightweight Image Loader
     implementation("io.coil-kt:coil:2.7.0")
+
+    // QR Code Pairing (TV generates QR, Mobile scans offline — minSdk 21 compatible)
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0") {
+        isTransitive = false
+    }
+    implementation("com.google.zxing:core:3.3.3")
 }

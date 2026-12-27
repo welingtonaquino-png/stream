@@ -34,7 +34,13 @@ import com.streamx.lite.model.Credentials
 import com.streamx.lite.model.EpgNowNext
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.streamx.lite.updater.AppUpdater
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
+import org.json.JSONObject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -75,6 +81,13 @@ class MainActivity : AppCompatActivity() {
     private var parentalUnlocked = false
     private var searchQuery = ""
     private var globalSearchMode = false
+
+    private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents?.trim().orEmpty()
+        if (scanned.isNotBlank()) {
+            sendCredentialsToTv(scanned)
+        }
+    }
 
     private var currentOffset = 0
     private var isLoadingPage = false
@@ -590,6 +603,7 @@ class MainActivity : AppCompatActivity() {
 
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
+            "Enviar login para TV (Ler QR Code)",
             protoLabel,
             decLabel,
             autoStartLabel,
@@ -609,7 +623,8 @@ class MainActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> showAccountStatusDialog()
-                    1 -> {
+                    1 -> launchQrScannerForTv()
+                    2 -> {
                         val nextHls = !prefs.isPreferHlsLive()
                         prefs.setPreferHlsLive(nextHls)
                         releaseMiniPlayer()
@@ -619,7 +634,7 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    2 -> {
+                    3 -> {
                         val nextSw = !prefs.isSoftwareVideoDecoder()
                         prefs.setSoftwareVideoDecoder(nextSw)
                         releaseMiniPlayer()
@@ -629,17 +644,17 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    3 -> {
+                    4 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    5 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    6 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
                         releaseMiniPlayer()
@@ -650,15 +665,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    7 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    7 -> showSleepTimerDialog()
-                    8 -> showSubtitleStyleDialog()
-                    9 -> showServerProfilesDialog()
-                    10 -> {
+                    8 -> showSleepTimerDialog()
+                    9 -> showSubtitleStyleDialog()
+                    10 -> showServerProfilesDialog()
+                    11 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -667,8 +682,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    11 -> configureParentalPin()
-                    12 -> {
+                    12 -> configureParentalPin()
+                    13 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -685,6 +700,71 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Fechar", null)
             .show()
+    }
+
+    private fun launchQrScannerForTv() {
+        val opts = ScanOptions().apply {
+            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+            setPrompt("Aponte a câmera para o QR Code na tela da TV")
+            setBeepEnabled(true)
+            setOrientationLocked(false)
+        }
+        qrScanLauncher.launch(opts)
+    }
+
+    private fun sendCredentialsToTv(scannedUrl: String) {
+        val uri = try {
+            Uri.parse(scannedUrl)
+        } catch (_: Exception) {
+            null
+        }
+        val host = uri?.host.orEmpty()
+        val port = uri?.port ?: -1
+        val token = uri?.getQueryParameter("t").orEmpty()
+
+        if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
+            Toast.makeText(
+                this,
+                "QR Code inválido. Gere o código na tela de login da TV Box.",
+                Toast.LENGTH_LONG
+            ).show()
+            return
+        }
+
+        val postUrl = "http://$host:$port/pair"
+        Toast.makeText(this, "Enviando login para a TV...", Toast.LENGTH_SHORT).show()
+
+        lifecycleScope.launch(Dispatchers.IO) {
+            val resultMsg = try {
+                val payload = JSONObject().apply {
+                    put("token", token)
+                    put("server", creds.serverUrl)
+                    put("username", creds.username)
+                    put("password", creds.password)
+                }.toString()
+
+                val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
+                val req = Request.Builder()
+                    .url(postUrl)
+                    .post(body)
+                    .build()
+
+                val app = application as StreamXApp
+                app.okHttpClient.newCall(req).execute().use { resp ->
+                    if (resp.isSuccessful) {
+                        "Login enviado para a TV com sucesso!"
+                    } else {
+                        "A TV recusou o código (HTTP ${resp.code}). Gere um novo QR Code na TV."
+                    }
+                }
+            } catch (_: Exception) {
+                "Não foi possível conectar à TV. Verifique se o celular e a TV estão no mesmo Wi-Fi."
+            }
+
+            withContext(Dispatchers.Main) {
+                Toast.makeText(this@MainActivity, resultMsg, Toast.LENGTH_LONG).show()
+            }
+        }
     }
 
     private fun checkAccountExpirationSilently() {

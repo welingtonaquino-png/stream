@@ -3,3 +3,9 @@
 -dontwarn org.videolan.libvlc.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
+
+# ZXing QR Code Pairing
+-keep class com.google.zxing.** { *; }
+-keep class com.journeyapps.barcodescanner.** { *; }
+-dontwarn com.google.zxing.**
+-dontwarn com.journeyapps.**
