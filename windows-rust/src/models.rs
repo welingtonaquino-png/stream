@@ -2,6 +2,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
+pub const M3U_USER_SENTINEL: &str = "__M3U__";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ThemeMode {
     Sky,
@@ -31,6 +33,7 @@ pub enum SectionTab {
     Movies,
     Series,
     Favorites,
+    History,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,8 +44,27 @@ pub struct Credentials {
 }
 
 impl Credentials {
+    pub fn for_m3u(url: String) -> Self {
+        Self {
+            server: url.trim().to_string(),
+            username: M3U_USER_SENTINEL.to_string(),
+            password: String::new(),
+        }
+    }
+
+    pub fn is_m3u(&self) -> bool {
+        self.username == M3U_USER_SENTINEL
+    }
+
     pub fn clean_server(&self) -> String {
-        let mut s = self.server.trim().trim_end_matches('/').to_string();
+        let trimmed = self.server.trim();
+        if self.is_m3u() {
+            if !trimmed.is_empty() && !trimmed.starts_with("http://") && !trimmed.starts_with("https://") {
+                return format!("http://{trimmed}");
+            }
+            return trimmed.to_string();
+        }
+        let mut s = trimmed.trim_end_matches('/').to_string();
         if !s.is_empty() && !s.starts_with("http://") && !s.starts_with("https://") {
             s = format!("http://{s}");
         }
@@ -50,24 +72,30 @@ impl Credentials {
     }
 
     pub fn build_live_url(&self, stream_id: &str, prefer_hls: bool) -> String {
+        if stream_id.starts_with("http://") || stream_id.starts_with("https://") {
+            return stream_id.to_string();
+        }
         let ext = if prefer_hls { "m3u8" } else { "ts" };
         format!(
             "{}/live/{}/{}/{}.{}",
             self.clean_server(),
-            urlencoding::encode(self.username.trim()),
-            urlencoding::encode(self.password.trim()),
+            self.username.trim(),
+            self.password.trim(),
             stream_id,
             ext
         )
     }
 
     pub fn build_movie_url(&self, stream_id: &str, ext: &str) -> String {
+        if stream_id.starts_with("http://") || stream_id.starts_with("https://") {
+            return stream_id.to_string();
+        }
         let clean_ext = if ext.trim().is_empty() { "mp4" } else { ext.trim() };
         format!(
             "{}/movie/{}/{}/{}.{}",
             self.clean_server(),
-            urlencoding::encode(self.username.trim()),
-            urlencoding::encode(self.password.trim()),
+            self.username.trim(),
+            self.password.trim(),
             stream_id,
             clean_ext
         )
@@ -78,8 +106,8 @@ impl Credentials {
         format!(
             "{}/series/{}/{}/{}.{}",
             self.clean_server(),
-            urlencoding::encode(self.username.trim()),
-            urlencoding::encode(self.password.trim()),
+            self.username.trim(),
+            self.password.trim(),
             episode_id,
             clean_ext
         )
@@ -103,6 +131,12 @@ pub struct AppConfig {
     pub prefer_hls_live: bool,
     #[serde(default)]
     pub favorites: HashSet<String>,
+    #[serde(default)]
+    pub hidden_categories: HashSet<String>,
+    #[serde(default)]
+    pub watched_episodes: HashSet<String>,
+    #[serde(default)]
+    pub recent_history: Vec<String>,
     /// Network family key (e.g. "globo", "sbt") -> preferred channel stream_id
     #[serde(default)]
     pub preferred_affiliates: HashMap<String, String>,
@@ -122,6 +156,9 @@ impl Default for AppConfig {
             theme: ThemeMode::Sky,
             prefer_hls_live: false,
             favorites: HashSet::new(),
+            hidden_categories: HashSet::new(),
+            watched_episodes: HashSet::new(),
+            recent_history: Vec::new(),
             preferred_affiliates: HashMap::new(),
             update_repo: default_repo(),
         }
@@ -189,6 +226,14 @@ pub struct EpisodeItem {
 }
 
 #[derive(Debug, Clone)]
+pub struct ImdbInfo {
+    pub title: String,
+    pub year: String,
+    pub subtitle: String,
+    pub imdb_id: String,
+}
+
+#[derive(Debug, Clone)]
 pub struct WinUpdateInfo {
     pub version: String,
     pub download_url: String,
@@ -196,7 +241,6 @@ pub struct WinUpdateInfo {
 }
 
 /// Portable `data/` directory placed directly beside WelingtonIPTV.exe.
-/// Never writes to Windows Registry or %APPDATA%.
 pub fn portable_data_dir() -> PathBuf {
     let base = std::env::current_exe()
         .ok()

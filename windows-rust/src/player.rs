@@ -55,8 +55,6 @@ impl MpvController {
         pipe.write_all(line.as_bytes()).is_ok()
     }
 
-    /// Plays a stream inside the single portable mpv window.
-    /// If mpv is already open, switches channel instantaneously via Named Pipe JSON IPC.
     pub fn play(&mut self, url: &str, title: &str) -> Result<String, String> {
         let full_title = format!("Welington IPTV Player — {title}");
 
@@ -78,6 +76,7 @@ impl MpvController {
         let mpv_bin = Self::find_mpv_binary();
         let mut cmd = Command::new(&mpv_bin);
         cmd.arg(format!("--input-ipc-server={MPV_PIPE_NAME}"))
+            .arg("--user-agent=okhttp/4.12.0")
             .arg("--hwdec=auto-safe")
             .arg("--cache=yes")
             .arg("--demuxer-max-bytes=48MiB")

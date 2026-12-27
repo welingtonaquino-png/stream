@@ -1,17 +1,28 @@
 use crate::models::{
     normalize_search, AccountStatus, CatalogCache, Category, Credentials, EpgEntry, EpisodeItem,
-    StreamItem, StreamKind, WinUpdateInfo,
+    ImdbInfo, StreamItem, StreamKind, WinUpdateInfo,
 };
 use base64::Engine;
 use chrono::{Local, TimeZone};
 use reqwest::blocking::Client;
+use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use serde_json::Value;
+use std::collections::HashMap;
 use std::time::Duration;
 
+/// Matches Android OkHttp client headers & HTTP/1.1 behavior so IPTV panels
+/// (Nginx/Cloudflare/Xtream) never reject requests with HTTP 400.
 pub fn build_client() -> Client {
+    let mut headers = HeaderMap::new();
+    headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
+
     Client::builder()
         .timeout(Duration::from_secs(25))
-        .user_agent("WelingtonIPTV-Win/1.0")
+        .user_agent("okhttp/4.12.0")
+        .default_headers(headers)
+        .http1_only()
+        .danger_accept_invalid_certs(true)
+        .redirect(reqwest::redirect::Policy::limited(10))
         .build()
         .unwrap_or_else(|_| Client::new())
 }
@@ -20,8 +31,8 @@ fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> St
     let mut url = format!(
         "{}/player_api.php?username={}&password={}",
         creds.clean_server(),
-        urlencoding::encode(creds.username.trim()),
-        urlencoding::encode(creds.password.trim())
+        creds.username.trim(),
+        creds.password.trim()
     );
     if let Some(act) = action {
         url.push_str("&action=");
@@ -43,16 +54,46 @@ fn val_str(v: &Value, key: &str) -> String {
 }
 
 pub fn authenticate(client: &Client, creds: &Credentials) -> Result<AccountStatus, String> {
+    if creds.is_m3u() {
+        let url = creds.clean_server();
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| format!("Falha ao baixar M3U: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Erro HTTP {} ao baixar M3U", resp.status().as_u16()));
+        }
+        let text = resp
+            .text()
+            .map_err(|e| format!("Erro lendo M3U: {e}"))?;
+        if !text.to_ascii_uppercase().contains("#EXTM3U") && !text.to_ascii_uppercase().contains("#EXTINF") {
+            return Err("A URL informada não parece ser uma lista M3U válida.".to_string());
+        }
+        return Ok(AccountStatus {
+            status: "M3U".to_string(),
+            exp_label: "Lista M3U".to_string(),
+            active_cons: "1".to_string(),
+            max_cons: "1".to_string(),
+        });
+    }
+
     let url = api_url(creds, None, None);
     let resp = client
         .get(&url)
         .send()
         .map_err(|e| format!("Falha de conexão: {e}"))?;
-    if !resp.status().is_success() {
-        return Err(format!("Servidor retornou HTTP {}", resp.status().as_u16()));
+    let status_code = resp.status();
+    let body = resp.text().unwrap_or_default();
+
+    if !status_code.is_success() {
+        let snippet: String = body.trim().chars().take(90).collect();
+        if snippet.is_empty() {
+            return Err(format!("Servidor retornou HTTP {}", status_code.as_u16()));
+        }
+        return Err(format!("Servidor retornou HTTP {} ({})", status_code.as_u16(), snippet));
     }
-    let root: Value = resp
-        .json()
+
+    let root: Value = serde_json::from_str(&body)
         .map_err(|e| format!("Resposta inválida do servidor: {e}"))?;
 
     let user_info = root
@@ -150,7 +191,106 @@ fn fetch_streams(client: &Client, creds: &Credentials, action: &str, kind: Strea
         .collect()
 }
 
+fn extract_m3u_attr(line: &str, attr: &str) -> String {
+    let needle = format!("{attr}=\"");
+    if let Some(start) = line.find(&needle) {
+        let rest = &line[start + needle.len()..];
+        if let Some(end) = rest.find('"') {
+            return rest[..end].trim().to_string();
+        }
+    }
+    String::new()
+}
+
+fn sync_m3u_catalog(client: &Client, creds: &Credentials) -> Result<CatalogCache, String> {
+    let url = creds.clean_server();
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| format!("Falha ao baixar M3U: {e}"))?;
+    let text = resp
+        .text()
+        .map_err(|e| format!("Erro lendo M3U: {e}"))?;
+
+    let mut cat_map: HashMap<String, String> = HashMap::new();
+    let mut live_categories = Vec::new();
+    let mut live_streams = Vec::new();
+    let mut pending_name = String::new();
+    let mut pending_group = String::new();
+    let mut pending_logo = String::new();
+
+    for raw_line in text.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        if line.starts_with("#EXTINF") {
+            pending_group = extract_m3u_attr(line, "group-title");
+            if pending_group.is_empty() {
+                pending_group = "Geral".to_string();
+            }
+            pending_logo = extract_m3u_attr(line, "tvg-logo");
+            pending_name = line
+                .rsplit_once(',')
+                .map(|(_, r)| r.trim().to_string())
+                .unwrap_or_default();
+        } else if !line.starts_with('#') && (line.starts_with("http://") || line.starts_with("https://")) {
+            let group = if pending_group.is_empty() {
+                "Geral".to_string()
+            } else {
+                pending_group.clone()
+            };
+            let cat_id = if let Some(existing) = cat_map.get(&group) {
+                existing.clone()
+            } else {
+                let id = format!("m3u_{}", cat_map.len() + 1);
+                cat_map.insert(group.clone(), id.clone());
+                live_categories.push(Category {
+                    id: id.clone(),
+                    name: group,
+                });
+                id
+            };
+            let name = if pending_name.is_empty() {
+                format!("Canal {}", live_streams.len() + 1)
+            } else {
+                pending_name.clone()
+            };
+            let search_name = normalize_search(&name);
+            live_streams.push(StreamItem {
+                id: line.to_string(),
+                name,
+                search_name,
+                category_id: cat_id,
+                container_ext: String::new(),
+                icon_url: pending_logo.clone(),
+                rating: String::new(),
+                kind: StreamKind::Live,
+            });
+            pending_name.clear();
+            pending_group.clear();
+            pending_logo.clear();
+        }
+    }
+
+    if live_streams.is_empty() {
+        return Err("Nenhum canal encontrado na lista M3U.".to_string());
+    }
+
+    Ok(CatalogCache {
+        live_categories,
+        live_streams,
+        movie_categories: Vec::new(),
+        movie_streams: Vec::new(),
+        series_categories: Vec::new(),
+        series_streams: Vec::new(),
+    })
+}
+
 pub fn sync_full_catalog(client: &Client, creds: &Credentials) -> Result<CatalogCache, String> {
+    if creds.is_m3u() {
+        return sync_m3u_catalog(client, creds);
+    }
     let live_categories = fetch_categories(client, creds, "get_live_categories");
     let live_streams = fetch_streams(client, creds, "get_live_streams", StreamKind::Live);
     let movie_categories = fetch_categories(client, creds, "get_vod_categories");
@@ -235,6 +375,9 @@ fn decode_b64_or_plain(raw: &str) -> String {
 }
 
 pub fn fetch_short_epg(client: &Client, creds: &Credentials, stream_id: &str) -> Vec<EpgEntry> {
+    if creds.is_m3u() {
+        return Vec::new();
+    }
     let extra = format!("stream_id={stream_id}&limit=4");
     let url = api_url(creds, Some("get_short_epg"), Some(&extra));
     let Ok(resp) = client.get(&url).send() else {
@@ -276,6 +419,60 @@ fn format_epg_time(ts_str: &str, fallback_str: &str) -> String {
         return fallback_str[11..16].to_string();
     }
     String::new()
+}
+
+/// Public IMDb Suggestion API lookup for Movies, Series, and Live TV programs.
+pub fn fetch_imdb_info(client: &Client, query: &str) -> Result<ImdbInfo, String> {
+    let clean = query
+        .split('(')
+        .next()
+        .unwrap_or(query)
+        .replace("FHD", "")
+        .replace("UHD", "")
+        .replace("4K", "")
+        .replace("HD", "")
+        .trim()
+        .to_string();
+    if clean.is_empty() {
+        return Err("Título vazio.".to_string());
+    }
+    let enc = urlencoding::encode(&clean);
+    let url = format!("https://v3.sg.media-imdb.com/suggestion/x/{enc}.json");
+    let resp = client
+        .get(&url)
+        .send()
+        .map_err(|e| format!("Falha ao consultar IMDb: {e}"))?;
+    let root: Value = resp
+        .json()
+        .map_err(|e| format!("Resposta IMDb inválida: {e}"))?;
+    let arr = root
+        .get("d")
+        .and_then(|v| v.as_array())
+        .ok_or_else(|| "Nenhum título encontrado no IMDb.".to_string())?;
+    for item in arr {
+        let id = val_str(item, "id");
+        if !id.starts_with("tt") {
+            continue;
+        }
+        let title = val_str(item, "l");
+        let year = val_str(item, "y");
+        let cast = val_str(item, "s");
+        let kind = val_str(item, "q");
+        let subtitle = if !kind.is_empty() && !cast.is_empty() {
+            format!("{kind} • {cast}")
+        } else if !cast.is_empty() {
+            cast
+        } else {
+            kind
+        };
+        return Ok(ImdbInfo {
+            title,
+            year,
+            subtitle,
+            imdb_id: id,
+        });
+    }
+    Err(format!("Nenhum resultado IMDb para \"{clean}\"."))
 }
 
 /// Checks GitHub Releases for the latest `win-v*` release (ignoring Android `v*` releases).
