@@ -82,6 +82,7 @@ class PlayerActivity : AppCompatActivity() {
     private var categoryName: String = "Todos"
     private var triedFallback = false
     private var reconnectJob: Job? = null
+    private var zapTuneJob: Job? = null
     private var reconnectAttempts = 0
     private var nextEpCountdownJob: Job? = null
     private var nextEpCountdownDismissed = false
@@ -432,16 +433,12 @@ class PlayerActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_CHANNEL_UP -> { zapChannel(next = true); return true }
                     KeyEvent.KEYCODE_CHANNEL_DOWN -> { zapChannel(next = false); return true }
                     KeyEvent.KEYCODE_DPAD_UP -> {
-                        if (!topFocused) {
-                            zapChannel(next = true)
-                            return true
-                        }
+                        zapChannel(next = true)
+                        return true
                     }
                     KeyEvent.KEYCODE_DPAD_DOWN -> {
-                        if (!topFocused) {
-                            zapChannel(next = false)
-                            return true
-                        }
+                        zapChannel(next = false)
+                        return true
                     }
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (!topFocused) {
@@ -913,13 +910,14 @@ class PlayerActivity : AppCompatActivity() {
             val adjacent = withContext(Dispatchers.IO) {
                 db.getAdjacentLiveStream(currentStreamId, categoryId, next)
             } ?: return@launch
-            switchToLiveStream(adjacent)
+            switchToLiveStream(adjacent, debounceTune = true)
         }
     }
 
-    private fun switchToLiveStream(item: StreamItem) {
+    private fun switchToLiveStream(item: StreamItem, debounceTune: Boolean = false) {
         val creds = prefs.getCredentials() ?: return
         reconnectJob?.cancel()
+        zapTuneJob?.cancel()
         reconnectAttempts = 0
         binding.tvReconnectStatus.visibility = View.GONE
 
@@ -934,9 +932,23 @@ class PlayerActivity : AppCompatActivity() {
         binding.epgOverlayBox.visibility = View.GONE
         updateProtocolButton()
         refreshFavoriteButton()
-        playUrlInVlc(primaryUrl)
         showOverlayTemporarily()
-        loadShortEpg(currentStreamId)
+        currentFocus?.clearFocus()
+
+        if (debounceTune) {
+            val targetId = currentStreamId
+            val targetUrl = primaryUrl
+            zapTuneJob = lifecycleScope.launch {
+                delay(280L)
+                if (currentStreamId == targetId) {
+                    playUrlInVlc(targetUrl)
+                    loadShortEpg(targetId)
+                }
+            }
+        } else {
+            playUrlInVlc(primaryUrl)
+            loadShortEpg(currentStreamId)
+        }
     }
 
     private fun updateNextEpisodeButton() {
@@ -1040,8 +1052,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvTechBadge.visibility = View.VISIBLE
         showOverlayTemporarily()
 
-        val vlc = app.createLibVlc(this, isLive)
-        val mp = VlcMediaPlayer(vlc)
+        val handoff = if (isLive && currentStreamId.isNotBlank()) app.takeLiveHandoff(currentStreamId) else null
+        val reusedFromMini = handoff != null
+        val vlc = handoff?.libVlc ?: app.createLibVlc(applicationContext, isLive)
+        val mp = handoff?.mediaPlayer ?: VlcMediaPlayer(vlc)
         mp.attachViews(binding.vlcVideoLayout, null, true, false)
 
         mp.setEventListener { event ->
@@ -1117,6 +1131,11 @@ class PlayerActivity : AppCompatActivity() {
                 pendingResumePosMs = savedPos
                 playUrlInVlc(activeUrl())
                 startVodProgressUpdater()
+            }
+        } else if (reusedFromMini) {
+            binding.tvReconnectStatus.visibility = View.GONE
+            if (!mp.isPlaying) {
+                playUrlInVlc(activeUrl())
             }
         } else {
             playUrlInVlc(activeUrl())

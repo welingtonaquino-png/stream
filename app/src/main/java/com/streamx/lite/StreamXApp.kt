@@ -21,6 +21,7 @@ import com.streamx.lite.model.StreamType
 import com.streamx.lite.ui.PlayerActivity
 import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
@@ -29,6 +30,47 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
     lateinit var okHttpClient: OkHttpClient
         private set
+
+    // Seamless Mini-Player -> Fullscreen LibVLC handoff (zero reload)
+    data class SharedLiveHandoff(
+        val libVlc: LibVLC,
+        val mediaPlayer: VlcMediaPlayer,
+        val streamId: String
+    )
+
+    private var pendingLiveHandoff: SharedLiveHandoff? = null
+
+    fun stashLiveHandoff(libVlc: LibVLC, mp: VlcMediaPlayer, streamId: String) {
+        releasePendingLiveHandoff()
+        pendingLiveHandoff = SharedLiveHandoff(libVlc, mp, streamId)
+    }
+
+    fun takeLiveHandoff(expectedStreamId: String): SharedLiveHandoff? {
+        val h = pendingLiveHandoff ?: return null
+        if (h.streamId != expectedStreamId) {
+            releasePendingLiveHandoff()
+            return null
+        }
+        pendingLiveHandoff = null
+        return h
+    }
+
+    fun releasePendingLiveHandoff() {
+        pendingLiveHandoff?.let { h ->
+            try {
+                h.mediaPlayer.setEventListener(null)
+                h.mediaPlayer.stop()
+                h.mediaPlayer.detachViews()
+                h.mediaPlayer.release()
+            } catch (_: Throwable) {
+            }
+            try {
+                h.libVlc.release()
+            } catch (_: Throwable) {
+            }
+        }
+        pendingLiveHandoff = null
+    }
 
     // Sleep Timer
     private val mainHandler = Handler(Looper.getMainLooper())

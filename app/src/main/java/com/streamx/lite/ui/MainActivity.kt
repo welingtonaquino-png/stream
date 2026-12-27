@@ -1297,7 +1297,7 @@ class MainActivity : AppCompatActivity() {
         val fallbackUrl = creds.buildStreamUrl(item, preferHls = !preferHls)
         val cacheMs = app.getCacheMs(true)
 
-        val vlc = miniLibVlc ?: app.createLibVlc(this, true).also { miniLibVlc = it }
+        val vlc = miniLibVlc ?: app.createLibVlc(applicationContext, true).also { miniLibVlc = it }
         val mp = miniPlayer ?: VlcMediaPlayer(vlc).also {
             it.attachViews(binding.miniPlayerView, null, false, false)
             miniPlayer = it
@@ -1494,7 +1494,21 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFullPlayer(item: StreamItem) {
-        releaseMiniPlayer()
+        val mp = miniPlayer
+        val vlc = miniLibVlc
+        if (item.type == StreamType.LIVE && previewChannel?.streamId == item.streamId && mp != null && vlc != null) {
+            try {
+                mp.setEventListener(null)
+                mp.detachViews()
+            } catch (_: Throwable) {
+            }
+            miniPlayer = null
+            miniLibVlc = null
+            binding.tvMiniHint.visibility = View.VISIBLE
+            (application as StreamXApp).stashLiveHandoff(vlc, mp, item.streamId)
+        } else {
+            releaseMiniPlayer()
+        }
 
         val preferHls = prefs.isPreferHlsLive()
         val url = creds.buildStreamUrl(item, preferHls = preferHls)
