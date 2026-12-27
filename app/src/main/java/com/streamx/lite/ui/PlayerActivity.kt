@@ -1205,6 +1205,18 @@ class PlayerActivity : AppCompatActivity() {
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
                     binding.btnPlayPause.text = "⏸"
+                    try {
+                        if (mp.volume in 0..99) mp.volume = 100
+                        val tracks = mp.audioTracks?.filter { it.id != -1 }.orEmpty()
+                        if (mp.audioTrack == -1 && tracks.isNotEmpty()) {
+                            val pt = tracks.firstOrNull {
+                                val n = (it.name ?: "").lowercase()
+                                n.contains("portug") || n.contains("por") || n.contains("pt") || n.contains("bra")
+                            }
+                            mp.audioTrack = (pt ?: tracks.first()).id
+                        }
+                    } catch (_: Throwable) {
+                    }
                     if (!isLive && pendingResumePosMs > 10_000L) {
                         val resumeTarget = pendingResumePosMs
                         pendingResumePosMs = 0L
@@ -1318,6 +1330,7 @@ class PlayerActivity : AppCompatActivity() {
         mp.stop()
         val media = Media(vlc, Uri.parse(url)).apply {
             setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
+            addOption(":no-spdif")
             addOption(":network-caching=$cacheMs")
             addOption(":live-caching=$cacheMs")
             addOption(":http-reconnect")
@@ -1600,7 +1613,10 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun applyAudioLimiter() {
+        // Disabled global DynamicsProcessing(session=0): mutes AC3/EAC3 VOD audio on many Android TV Box HALs.
+        // Volume leveling is already handled cleanly inside LibVLC when enabled.
         releaseAudioLimiter()
+        return
         val mode = prefs.getAudioLevelerMode()
         if (mode <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
         try {
