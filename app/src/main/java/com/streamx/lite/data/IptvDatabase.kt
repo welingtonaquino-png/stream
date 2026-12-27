@@ -400,25 +400,25 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
     private fun detectChannelQualityTier(rawName: String): Int {
         val up = rawName.uppercase()
         return when {
-            Regex("(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)").containsMatchIn(up) -> 4
-            Regex("(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)").containsMatchIn(up) -> 3
-            Regex("(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)").containsMatchIn(up) -> 2
-            Regex("(^|[^A-Z0-9])(SD|480P)([^A-Z0-9]|$)").containsMatchIn(up) -> 1
+            Regex("""(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 4
+            Regex("""(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 3
+            Regex("""(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 2
+            Regex("""(^|[^A-Z0-9])(SD|480P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 1
             else -> 0
         }
     }
 
     private fun normalizeChannelBaseKey(rawName: String): String {
         var s = rawName.uppercase()
-        s = s.replace(Regex("\[(BR|PT|US|UK|ES|AR|L|D|FHD|HD|SD|4K|UHD|H265|HEVC|ALT)\]"), " ")
-        s = s.replace(Regex("\|\s*(BR|PT|US|UK|ES|AR)\s*\|"), " ")
-        s = s.replace(Regex("^(BR|PT|US|UK|ES|AR)\s*[:\-|]\s*"), " ")
+        s = s.replace(Regex("""\[(BR|PT|US|UK|ES|AR|L|D|FHD|HD|SD|4K|UHD|H265|HEVC|ALT)\]"""), " ")
+        s = s.replace(Regex("""\|\s*(BR|PT|US|UK|ES|AR)\s*\|"""), " ")
+        s = s.replace(Regex("""^(BR|PT|US|UK|ES|AR)\s*[:\-|]\s*"""), " ")
         s = s.replace(
-            Regex("(^|[^A-Z0-9])(4K|UHD|2160P|FULL\s*HD|FHD|1080P|HD|720P|SD|480P|H\.?265|HEVC|H\.?264|60FPS|ALT|BACKUP|OPC\s*\d*|OP\s*\d*|LEG|DUB)([^A-Z0-9]|$)"),
+            Regex("""(^|[^A-Z0-9])(4K|UHD|2160P|FULL\s*HD|FHD|1080P|HD|720P|SD|480P|H\.?265|HEVC|H\.?264|60FPS|ALT|BACKUP|OPC\s*\d*|OP\s*\d*|LEG|DUB)([^A-Z0-9]|$)"""),
             " "
         )
-        s = s.replace(Regex("[¹²³\(\)\[\]\|\-_:]+"), " ")
-        return s.replace(Regex("\s+"), " ").trim()
+        s = s.replace(Regex("""[¹²³\(\)\[\]\|\-_:]+"""), " ")
+        return s.replace(Regex("""\s+"""), " ").trim()
     }
 
     fun getLiveStreamByIndex(categoryId: String?, zeroBasedIndex: Int): StreamItem? {
