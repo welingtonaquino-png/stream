@@ -1701,7 +1701,7 @@ class MainActivity : AppCompatActivity() {
                     return true
                 }
                 KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_LAST_CHANNEL -> {
-                    val prevId = prefs.getPreviousLiveChannelId(previewChannel?.streamId.orEmpty())
+                    val prevId = prefs.getPrevLiveChannelId()
                     if (prevId.isNotBlank()) {
                         lifecycleScope.launch {
                             val ch = withContext(Dispatchers.IO) { db.getStreamById(prevId, StreamType.LIVE) } ?: return@launch
