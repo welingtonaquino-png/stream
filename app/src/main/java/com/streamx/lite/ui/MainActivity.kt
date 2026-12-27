@@ -111,6 +111,9 @@ class MainActivity : AppCompatActivity() {
     private val pageSize = 100
 
     private var searchJob: Job? = null
+    private var suggestionJob: Job? = null
+    private var suppressSuggestionsOnce = false
+    private var suppressSearchReloadOnce = false
     private var focusUpdateJob: Job? = null
     private var isInstantFullscreen: Boolean = false
     private var fsOsdOpenedAtMs = 0L
@@ -513,10 +516,23 @@ class MainActivity : AppCompatActivity() {
         return continueMode || (!favoritesMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES))
     }
 
+    private fun clearSearchQuietly() {
+        if (searchQuery.isNotEmpty() || binding.etSearch.text?.isNotEmpty() == true) {
+            searchJob?.cancel()
+            searchQuery = ""
+            suppressSearchReloadOnce = true
+            suppressSuggestionsOnce = true
+            binding.etSearch.setText("")
+        }
+        hideSearchSuggestions()
+        hideSoftKeyboard()
+    }
+
     private fun selectCategory(cat: CategoryItem) {
         if (cat.isLocked && prefs.getParentalPin().isNotBlank() && !parentalUnlocked) {
             promptPin {
                 parentalUnlocked = true
+                clearSearchQuietly()
                 selectedCategoryId = cat.id
                 selectedCategoryName = cat.name
                 binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
@@ -524,6 +540,7 @@ class MainActivity : AppCompatActivity() {
                 resetAndLoadStreams()
             }
         } else {
+            clearSearchQuietly()
             selectedCategoryId = cat.id
             selectedCategoryName = cat.name
             binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
@@ -698,13 +715,125 @@ class MainActivity : AppCompatActivity() {
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
                 searchQuery = s?.toString().orEmpty()
                 searchJob?.cancel()
-                searchJob = lifecycleScope.launch {
-                    delay(250)
-                    resetAndLoadStreams()
+                if (suppressSearchReloadOnce) {
+                    suppressSearchReloadOnce = false
+                } else {
+                    searchJob = lifecycleScope.launch {
+                        delay(250)
+                        resetAndLoadStreams()
+                    }
+                }
+                if (suppressSuggestionsOnce) {
+                    suppressSuggestionsOnce = false
+                    hideSearchSuggestions()
+                } else {
+                    refreshSearchSuggestions(searchQuery)
                 }
             }
             override fun afterTextChanged(s: Editable?) {}
         })
+    }
+
+    private fun hideSearchSuggestions() {
+        suggestionJob?.cancel()
+        binding.searchSuggestionsScroll.visibility = View.GONE
+        binding.searchSuggestionsContainer.removeAllViews()
+    }
+
+    private fun refreshSearchSuggestions(rawQuery: String) {
+        val q = rawQuery.trim()
+        suggestionJob?.cancel()
+        if (q.length < 2 || isInstantFullscreen) {
+            hideSearchSuggestions()
+            return
+        }
+        val typeFilter = if (globalSearchMode) null else currentType
+        suggestionJob = lifecycleScope.launch {
+            delay(180L)
+            val suggestions = withContext(Dispatchers.IO) {
+                db.getSearchSuggestions(q, typeFilter, shouldHideBlocked(), limit = 10)
+            }
+            if (isInstantFullscreen || searchQuery.trim() != q || suggestions.isEmpty()) {
+                hideSearchSuggestions()
+                return@launch
+            }
+            renderSearchSuggestions(suggestions)
+        }
+    }
+
+    private fun renderSearchSuggestions(suggestions: List<Pair<String, String>>) {
+        val container = binding.searchSuggestionsContainer
+        container.removeAllViews()
+
+        val padH = dpToPx(11)
+        val marginEnd = dpToPx(7)
+        val chipH = dpToPx(28)
+
+        fun makeChip(label: String, textColor: Int, onClick: () -> Unit): TextView {
+            return TextView(this).apply {
+                text = label
+                setTextColor(textColor)
+                textSize = 11.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+                maxWidth = dpToPx(240)
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(padH, 0, padH, 0)
+                setBackgroundResource(R.drawable.bg_suggestion_chip)
+                isFocusable = true
+                isClickable = true
+                layoutParams = android.widget.LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                    chipH
+                ).apply { setMargins(0, 0, marginEnd, 0) }
+                setOnClickListener { onClick() }
+            }
+        }
+
+        // Quick 1-click clear chip (very handy on TV Box remotes)
+        container.addView(
+            makeChip("✕ Limpar", androidx.core.content.ContextCompat.getColor(this, R.color.live_red)) {
+                suppressSuggestionsOnce = true
+                binding.etSearch.setText("")
+                hideSearchSuggestions()
+                hideSoftKeyboard()
+            }
+        )
+
+        val primaryColor = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary)
+        for ((title, type) in suggestions) {
+            val icon = when (type) {
+                StreamType.LIVE -> "📺"
+                StreamType.VOD -> "🎬"
+                else -> "🎞"
+            }
+            container.addView(
+                makeChip("$icon $title", primaryColor) {
+                    suppressSuggestionsOnce = true
+                    binding.etSearch.setText(title)
+                    binding.etSearch.setSelection(title.length)
+                    hideSearchSuggestions()
+                    hideSoftKeyboard()
+                    searchJob?.cancel()
+                    searchQuery = title
+                    resetAndLoadStreams()
+                    binding.rvStreams.post {
+                        binding.rvStreams.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+                    }
+                }
+            )
+        }
+
+        binding.searchSuggestionsScroll.visibility = View.VISIBLE
+        binding.searchSuggestionsScroll.scrollTo(0, 0)
+    }
+
+    private fun hideSoftKeyboard() {
+        try {
+            val imm = getSystemService(android.content.Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
+            imm?.hideSoftInputFromWindow(binding.etSearch.windowToken, 0)
+        } catch (_: Throwable) {
+        }
     }
 
     private fun setupActions() {
@@ -1757,6 +1886,7 @@ class MainActivity : AppCompatActivity() {
         currentFocus?.clearFocus()
 
         binding.topHeaderBar.visibility = View.GONE
+        hideSearchSuggestions()
         binding.categoriesPanel.visibility = View.GONE
         binding.streamsContainer.visibility = View.GONE
         binding.previewInfoContainer.visibility = View.GONE

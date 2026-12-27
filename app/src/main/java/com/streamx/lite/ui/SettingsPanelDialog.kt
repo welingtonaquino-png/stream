@@ -300,6 +300,57 @@ class SettingsPanelDialog(
                 highlightValue = sleepMin > 0
             ) {
                 callbacks.onShowSleepTimer { renderCards() }
+            },
+            SettingRow(
+                icon = "📅",
+                title = "EPG Externo Automático (Brasil)",
+                desc = "Usa guias brasileiros (epgshare01 + EPG-Scrapper-BR) quando o servidor não tem programação.",
+                value = if (prefs.isExternalEpgEnabled()) com.streamx.lite.data.XmltvEpgFallback.getStatusSummary() else "DESATIVADO",
+                highlightValue = prefs.isExternalEpgEnabled()
+            ) {
+                val next = !prefs.isExternalEpgEnabled()
+                prefs.setExternalEpgEnabled(next)
+                if (next) {
+                    com.streamx.lite.data.XmltvEpgFallback.warmUpAsync(force = false) {
+                        activity.runOnUiThread { renderCards() }
+                    }
+                }
+                renderCards()
+            },
+            SettingRow(
+                icon = "🔗",
+                title = "Link XMLTV Extra e Atualizar EPG",
+                desc = "Cole um link XMLTV (.xml ou .xml.gz) opcional ou force a atualização agora.",
+                value = if (prefs.getCustomEpgUrl().isNotBlank()) "Link ativo" else "Fontes padrão",
+                highlightValue = prefs.getCustomEpgUrl().isNotBlank()
+            ) {
+                val input = android.widget.EditText(activity).apply {
+                    hint = "https://exemplo.com/epg.xml.gz (opcional)"
+                    setText(prefs.getCustomEpgUrl())
+                    setSingleLine(true)
+                }
+                androidx.appcompat.app.AlertDialog.Builder(activity)
+                    .setTitle("Fonte XMLTV Extra (EPG)")
+                    .setMessage("Deixe vazio para usar apenas as fontes brasileiras embutidas (epgshare01 + EPG-Scrapper-BR).")
+                    .setView(input)
+                    .setPositiveButton("Salvar e Atualizar") { _, _ ->
+                        prefs.setCustomEpgUrl(input.text?.toString().orEmpty())
+                        prefs.setExternalEpgEnabled(true)
+                        android.widget.Toast.makeText(activity, "Atualizando EPG externo em segundo plano...", android.widget.Toast.LENGTH_SHORT).show()
+                        com.streamx.lite.data.XmltvEpgFallback.warmUpAsync(force = true) { status ->
+                            activity.runOnUiThread {
+                                android.widget.Toast.makeText(activity, "EPG externo: $status", android.widget.Toast.LENGTH_SHORT).show()
+                                renderCards()
+                            }
+                        }
+                        renderCards()
+                    }
+                    .setNeutralButton("Limpar Link") { _, _ ->
+                        prefs.setCustomEpgUrl("")
+                        renderCards()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
             }
         )
     }

@@ -567,6 +567,55 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
+    // --- Smart Search Autocomplete Suggestions (prefix & word-start prioritized, deduplicated) ---
+    fun getSearchSuggestions(
+        query: String,
+        typeFilter: String?,
+        hideBlocked: Boolean,
+        limit: Int = 10
+    ): List<Pair<String, String>> {
+        val q = query.trim()
+        if (q.length < 2) return emptyList()
+        val db = readableDatabase
+        val blockedClause = if (hideBlocked) "AND pb.category_id IS NULL " else ""
+        val typeClause = if (!typeFilter.isNullOrBlank()) "AND s.type = ? " else ""
+        val sql = """
+            SELECT s.name, s.type,
+                   CASE
+                       WHEN LOWER(s.name) LIKE LOWER(?) THEN 0
+                       WHEN LOWER(s.name) LIKE LOWER(?) THEN 1
+                       ELSE 2
+                   END AS rank_score
+            FROM streams s
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            WHERE s.name LIKE ? $typeClause$blockedClause
+            ORDER BY rank_score ASC, LENGTH(s.name) ASC, s.name COLLATE NOCASE ASC
+            LIMIT ${limit * 4}
+        """.trimIndent()
+        val args = ArrayList<String>()
+        args.add("$q%")
+        args.add("% $q%")
+        args.add("%$q%")
+        if (!typeFilter.isNullOrBlank()) args.add(typeFilter)
+
+        val out = ArrayList<Pair<String, String>>(limit)
+        val seenKeys = HashSet<String>()
+        val cleanRegex = Regex("""\s*(?:\b(?:FHD|UHD|4K|HD|SD|H265|HEVC|BR|PT|LEG|DUB|DUAL)\b|\[[^\]]*\]|\([^)]*\)|\|.*$)""", RegexOption.IGNORE_CASE)
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext() && out.size < limit) {
+                val rawName = c.getString(0)?.trim().orEmpty()
+                val type = c.getString(1).orEmpty()
+                if (rawName.isBlank()) continue
+                val cleanDisplay = rawName.replace(cleanRegex, "").replace(Regex("\\s+"), " ").trim().ifBlank { rawName }
+                val key = "${type}:${cleanDisplay.lowercase()}"
+                if (seenKeys.add(key)) {
+                    out.add(cleanDisplay to type)
+                }
+            }
+        }
+        return out
+    }
+
     // --- Recent Live Channels lookup preserving order ---
     fun getLiveStreamsByIds(ids: List<String>): List<StreamItem> {
         if (ids.isEmpty()) return emptyList()

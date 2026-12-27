@@ -208,4 +208,15 @@ class PrefsManager(context: Context) {
     fun setAudioLevelerMode(mode: Int) {
         prefs.edit().putInt("audio_leveler_mode", mode.coerceIn(0, 2)).apply()
     }
+
+    // External Brazilian XMLTV EPG Fallback (epgshare01 BR1 + EPG-Scrapper-BR + optional custom URL)
+    fun isExternalEpgEnabled(): Boolean = prefs.getBoolean("external_epg_enabled", true)
+    fun setExternalEpgEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("external_epg_enabled", enabled).apply()
+    }
+
+    fun getCustomEpgUrl(): String = prefs.getString("custom_epg_url", "").orEmpty().trim()
+    fun setCustomEpgUrl(url: String) {
+        prefs.edit().putString("custom_epg_url", url.trim()).apply()
+    }
 }

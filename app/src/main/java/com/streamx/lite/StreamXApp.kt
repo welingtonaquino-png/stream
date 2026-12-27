@@ -96,6 +96,8 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .followSslRedirects(true)
             .build()
 
+        com.streamx.lite.data.XmltvEpgFallback.init(this, okHttpClient)
+
         Thread {
             try {
                 val oldApk = File(cacheDir, "StreamX-Lite-update.apk")

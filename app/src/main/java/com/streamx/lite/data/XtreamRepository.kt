@@ -260,59 +260,95 @@ class XtreamRepository(
         }
     }
 
-    suspend fun getShortEpgNowNext(creds: Credentials, streamId: String): EpgNowNext =
+    fun clearEpgCache() {
+        epgCache.evictAll()
+    }
+
+    suspend fun getShortEpgNowNext(creds: Credentials, streamId: String, channelName: String = ""): EpgNowNext =
         withContext(Dispatchers.IO) {
-            if (creds.isM3u) return@withContext EpgNowNext(null, null)
             getCachedEpg(streamId)?.let { return@withContext it }
 
             epgSemaphore.withPermit {
                 getCachedEpg(streamId)?.let { return@withPermit it }
-                val result = try {
-                    val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=2")
-                    val req = Request.Builder().url(url).build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            EpgNowNext(null, null)
-                        } else {
-                            val body = resp.body?.string().orEmpty()
-                            val root = JsonParser.parseString(body).asJsonObject
-                            val listings = root.getAsJsonArray("epg_listings")
-                            if (listings == null || listings.size() == 0) {
+                var result = if (creds.isM3u) {
+                    EpgNowNext(null, null)
+                } else {
+                    try {
+                        val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=2")
+                        val req = Request.Builder().url(url).build()
+                        client.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
                                 EpgNowNext(null, null)
                             } else {
-                                val nowProg = parseEpgItem(listings[0].asJsonObject)
-                                val nextProg = if (listings.size() > 1) parseEpgItem(listings[1].asJsonObject) else null
-                                EpgNowNext(nowProg, nextProg)
+                                val body = resp.body?.string().orEmpty()
+                                val root = JsonParser.parseString(body).asJsonObject
+                                val listings = root.getAsJsonArray("epg_listings")
+                                if (listings == null || listings.size() == 0) {
+                                    EpgNowNext(null, null)
+                                } else {
+                                    val nowProg = parseEpgItem(listings[0].asJsonObject)
+                                    val nextProg = if (listings.size() > 1) parseEpgItem(listings[1].asJsonObject) else null
+                                    EpgNowNext(nowProg, nextProg)
+                                }
                             }
                         }
+                    } catch (_: Exception) {
+                        EpgNowNext(null, null)
                     }
-                } catch (_: Exception) {
-                    EpgNowNext(null, null)
                 }
+
+                // Cascade fallback to Brazilian XMLTV EPG when provider EPG is missing
+                if (result.now == null) {
+                    val lookupName = channelName.ifBlank {
+                        db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
+                    }
+                    if (lookupName.isNotBlank()) {
+                        XmltvEpgFallback.getNowNext(lookupName)?.let { fallback ->
+                            result = fallback
+                        }
+                    }
+                }
+
                 epgCache.put(streamId, result)
                 result
             }
         }
 
-    suspend fun getFullDayEpg(creds: Credentials, streamId: String): List<EpgProgram> =
+    suspend fun getFullDayEpg(creds: Credentials, streamId: String, channelName: String = ""): List<EpgProgram> =
         withContext(Dispatchers.IO) {
-            try {
-                val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=20")
-                val req = Request.Builder().url(url).build()
-                client.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) return@withContext emptyList()
-                    val body = resp.body?.string().orEmpty()
-                    val root = JsonParser.parseString(body).asJsonObject
-                    val listings = root.getAsJsonArray("epg_listings") ?: return@withContext emptyList()
-                    val list = ArrayList<EpgProgram>()
-                    for (el in listings) {
-                        parseEpgItem(el.asJsonObject)?.let { list.add(it) }
-                    }
-                    list
-                }
-            } catch (_: Exception) {
+            val fromServer = if (creds.isM3u) {
                 emptyList()
+            } else {
+                try {
+                    val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=20")
+                    val req = Request.Builder().url(url).build()
+                    client.newCall(req).execute().use { resp ->
+                        if (!resp.isSuccessful) {
+                            emptyList()
+                        } else {
+                            val body = resp.body?.string().orEmpty()
+                            val root = JsonParser.parseString(body).asJsonObject
+                            val listings = root.getAsJsonArray("epg_listings")
+                            if (listings == null) {
+                                emptyList()
+                            } else {
+                                val list = ArrayList<EpgProgram>()
+                                for (el in listings) {
+                                    parseEpgItem(el.asJsonObject)?.let { list.add(it) }
+                                }
+                                list
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    emptyList()
+                }
             }
+            if (fromServer.isNotEmpty()) return@withContext fromServer
+            val lookupName = channelName.ifBlank {
+                db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
+            }
+            if (lookupName.isNotBlank()) XmltvEpgFallback.getFullDay(lookupName) else emptyList()
         }
 
     private fun parseEpgItem(obj: JsonObject): EpgProgram? {

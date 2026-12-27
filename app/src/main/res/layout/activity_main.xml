@@ -273,6 +273,25 @@
                 android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
+
+    <!-- Live Search Autocomplete Suggestions Bar (TV Box & Mobile friendly) -->
+    <HorizontalScrollView
+        android:id="@+id/searchSuggestionsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="38dp"
+        android:background="#0B1322"
+        android:fillViewport="false"
+        android:paddingHorizontal="10dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/searchSuggestionsContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
     </HorizontalScrollView>
 
     <!-- Mobile Category Bar (Visible only on compact phone screens) -->
