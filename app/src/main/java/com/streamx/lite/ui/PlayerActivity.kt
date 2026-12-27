@@ -96,6 +96,12 @@ class PlayerActivity : AppCompatActivity() {
     private var playerClockJob: Job? = null
     private var pendingResumePosMs: Long = 0L
     private var userSeekingVod: Boolean = false
+    private var scrubPendingTargetMs: Long = -1L
+    private var scrubStartTimeMs: Long = 0L
+    private var scrubHoldCount: Int = 0
+    private var lastScrubInputMs: Long = 0L
+    private var scrubCommitJob: Job? = null
+    private var introSkippedForEpisode: Boolean = false
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -135,6 +141,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnFavPlayer.visibility = if (currentStreamId.isNotBlank()) View.VISIBLE else View.GONE
         refreshFavoriteButton()
         updateNextEpisodeButton()
+        if (!isLive) {
+            binding.topOverlay.setBackgroundResource(com.streamx.lite.R.drawable.bg_netflix_top_scrim)
+        }
+        binding.btnEpisodes.visibility = if (streamType == StreamType.SERIES && epIds.size > 1) View.VISIBLE else View.GONE
 
         if (isLive && currentStreamId.isNotBlank()) {
             prefs.recordLiveChannel(currentStreamId)
@@ -163,9 +173,16 @@ class PlayerActivity : AppCompatActivity() {
             val rate = speedSteps[speedIdx]
             vlcPlayer?.setRate(rate)
             val label = "${rate}x"
-            binding.btnSpeed.text = label
+            binding.btnSpeed.text = "⚡ $label"
             showHudBadge("Velocidade $label")
             showOverlayTemporarily()
+        }
+        binding.btnEpisodes.setOnClickListener { showEpisodesPickerDialog() }
+        binding.btnSkipIntro.setOnClickListener {
+            introSkippedForEpisode = true
+            binding.btnSkipIntro.visibility = View.GONE
+            queueNetflixSeek(direction = 1, baseStepMs = 85_000L, immediateCommit = true)
+            showHudBadge("⏭ Abertura pulada (+1m 25s)")
         }
         binding.tvEpgNext.setOnClickListener {
             val prog = currentNextEpg ?: return@setOnClickListener
@@ -179,10 +196,13 @@ class PlayerActivity : AppCompatActivity() {
             ).show()
         }
 
-        // VOD bottom controls
+        // VOD bottom + Netflix center controls
         binding.btnPlayPause.setOnClickListener { togglePlayPause() }
-        binding.btnRew10.setOnClickListener { seekBy(-10_000L) }
-        binding.btnFwd10.setOnClickListener { seekBy(10_000L) }
+        binding.btnCenterPlayPause.setOnClickListener { togglePlayPause() }
+        binding.btnRew10.setOnClickListener { queueNetflixSeek(-1) }
+        binding.btnFwd10.setOnClickListener { queueNetflixSeek(1) }
+        binding.btnCenterRew.setOnClickListener { queueNetflixSeek(-1) }
+        binding.btnCenterFwd.setOnClickListener { queueNetflixSeek(1) }
         binding.seekVod.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
@@ -190,15 +210,21 @@ class PlayerActivity : AppCompatActivity() {
                     if (dur > 0L) {
                         val target = (dur * progress) / 1000L
                         binding.tvCurrentTime.text = formatTime(target)
+                        binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
+                        binding.tvSeekPreviewPill.text = "⏱ ${formatTime(target)}"
+                        binding.tvSeekPreviewPill.visibility = View.VISIBLE
                     }
                 }
             }
             override fun onStartTrackingTouch(sb: SeekBar?) {
                 userSeekingVod = true
+                scrubCommitJob?.cancel()
+                scrubPendingTargetMs = -1L
                 overlayHideJob?.cancel()
             }
             override fun onStopTrackingTouch(sb: SeekBar?) {
                 userSeekingVod = false
+                binding.tvSeekPreviewPill.visibility = View.GONE
                 val mp = vlcPlayer ?: return
                 val dur = mp.length
                 if (dur > 0L && sb != null) {
@@ -269,8 +295,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.topOverlay.visibility = View.VISIBLE
         if (streamType != StreamType.LIVE) {
             binding.vodBottomBar.visibility = View.VISIBLE
+            binding.vodCenterControls.visibility = View.VISIBLE
         } else {
             binding.vodBottomBar.visibility = View.GONE
+            binding.vodCenterControls.visibility = View.GONE
         }
         updateCornerClockVisibility()
         overlayHideJob?.cancel()
@@ -286,6 +314,7 @@ class PlayerActivity : AppCompatActivity() {
         overlayHideJob?.cancel()
         binding.topOverlay.visibility = View.GONE
         binding.vodBottomBar.visibility = View.GONE
+        binding.vodCenterControls.visibility = View.GONE
         updateCornerClockVisibility()
     }
 
@@ -307,10 +336,13 @@ class PlayerActivity : AppCompatActivity() {
         var startBrightness = 0.5f
         var startVolume = 0
         var maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+        var swipeSeekStartMs = 0L
+        var swipeSeekTargetMs = -1L
 
         val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onDown(e: MotionEvent): Boolean {
                 gestureMode = 0
+                swipeSeekTargetMs = -1L
                 val curB = window.attributes.screenBrightness
                 startBrightness = if (curB < 0f) 0.5f else curB
                 maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
@@ -330,7 +362,7 @@ class PlayerActivity : AppCompatActivity() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (streamType == StreamType.LIVE) return false
                 val w = binding.root.width.coerceAtLeast(1)
-                if (e.x < w / 2f) seekBy(-10_000L) else seekBy(10_000L)
+                if (e.x < w / 2f) queueNetflixSeek(-1) else queueNetflixSeek(1)
                 return true
             }
 
@@ -348,6 +380,17 @@ class PlayerActivity : AppCompatActivity() {
                     if (abs(dy) > abs(dx) && abs(dy) > 24f) {
                         val w = binding.root.width.coerceAtLeast(1)
                         gestureMode = if (start.x < w / 2f) 1 else 2
+                    } else if (streamType != StreamType.LIVE && abs(dx) > abs(dy) && abs(dx) > 28f) {
+                        val mp = vlcPlayer ?: return false
+                        if (mp.length <= 0L) return false
+                        gestureMode = 3
+                        userSeekingVod = true
+                        scrubCommitJob?.cancel()
+                        scrubPendingTargetMs = -1L
+                        swipeSeekStartMs = mp.time.coerceAtLeast(0L)
+                        swipeSeekTargetMs = swipeSeekStartMs
+                        binding.vodBottomBar.visibility = View.VISIBLE
+                        overlayHideJob?.cancel()
                     } else {
                         return false
                     }
@@ -365,6 +408,21 @@ class PlayerActivity : AppCompatActivity() {
                     audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextV, 0)
                     val pct = (nextV * 100) / maxVolume
                     showHudBadge("🔊 $pct%")
+                } else if (gestureMode == 3) {
+                    val mp = vlcPlayer ?: return false
+                    val dur = mp.length
+                    if (dur <= 0L) return false
+                    val w = binding.root.width.coerceAtLeast(1).toFloat()
+                    val deltaMs = ((dx / w) * 180_000f).toLong()
+                    val target = (swipeSeekStartMs + deltaMs).coerceIn(0L, dur)
+                    swipeSeekTargetMs = target
+                    binding.seekVod.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
+                    binding.tvCurrentTime.text = formatTime(target)
+                    binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
+                    val diff = target - swipeSeekStartMs
+                    val arrow = if (diff >= 0L) "⏩" else "⏪"
+                    binding.tvSeekPreviewPill.text = "$arrow ${formatTime(target)}  (${formatDeltaShort(diff)})"
+                    binding.tvSeekPreviewPill.visibility = View.VISIBLE
                 }
                 return true
             }
@@ -378,7 +436,20 @@ class PlayerActivity : AppCompatActivity() {
                 return@setOnTouchListener true
             }
             if (binding.drawerPanel.visibility == View.VISIBLE) return@setOnTouchListener false
-            detector.onTouchEvent(ev)
+            val handled = detector.onTouchEvent(ev)
+            if ((ev.action == MotionEvent.ACTION_UP || ev.action == MotionEvent.ACTION_CANCEL) && gestureMode == 3) {
+                gestureMode = 0
+                userSeekingVod = false
+                binding.tvSeekPreviewPill.visibility = View.GONE
+                val target = swipeSeekTargetMs
+                swipeSeekTargetMs = -1L
+                if (target >= 0L) {
+                    vlcPlayer?.setTime(target)
+                }
+                showOverlayTemporarily()
+                return@setOnTouchListener true
+            }
+            handled
         }
     }
 
@@ -504,23 +575,31 @@ class PlayerActivity : AppCompatActivity() {
                 }
             } else if (streamType != StreamType.LIVE) {
                 val overlayFocused = isOverlayFocused()
+                val curId = currentFocus?.id
+                val directScrubFocus = !overlayFocused ||
+                    curId == binding.seekVod.id ||
+                    curId == binding.btnCenterPlayPause.id
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
-                        if (!overlayFocused) { seekBy(-10_000L); return true }
+                        if (directScrubFocus) { queueNetflixSeek(-1); return true }
                     }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                        if (!overlayFocused) { seekBy(10_000L); return true }
+                        if (directScrubFocus) { queueNetflixSeek(1); return true }
                     }
-                    KeyEvent.KEYCODE_MEDIA_REWIND -> { seekBy(-15_000L); return true }
-                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { seekBy(15_000L); return true }
+                    KeyEvent.KEYCODE_MEDIA_REWIND -> { queueNetflixSeek(-1, 15_000L); return true }
+                    KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { queueNetflixSeek(1, 15_000L); return true }
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (binding.topOverlay.visibility != View.VISIBLE) {
                             showOverlayTemporarily()
-                            binding.btnPlayPause.requestFocus()
+                            binding.btnCenterPlayPause.requestFocus()
                             return true
                         }
                     }
                     KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                        if (scrubPendingTargetMs >= 0L) {
+                            commitPendingSeekNow()
+                            return true
+                        }
                         if (!overlayFocused) {
                             togglePlayPause()
                             return true
@@ -548,6 +627,11 @@ class PlayerActivity : AppCompatActivity() {
             focused.id == binding.btnPlayPause.id ||
             focused.id == binding.btnRew10.id ||
             focused.id == binding.btnFwd10.id ||
+            focused.id == binding.btnCenterPlayPause.id ||
+            focused.id == binding.btnCenterRew.id ||
+            focused.id == binding.btnCenterFwd.id ||
+            focused.id == binding.btnEpisodes.id ||
+            focused.id == binding.btnSkipIntro.id ||
             focused.id == binding.seekVod.id ||
             focused.id == binding.btnNextEpNow.id ||
             focused.id == binding.btnNextEpCancel.id ||
@@ -557,25 +641,96 @@ class PlayerActivity : AppCompatActivity() {
             focused.id == binding.btnSecondClose.id
     }
 
-    private fun seekBy(deltaMs: Long) {
+    private fun formatDeltaShort(deltaMs: Long): String {
+        val sign = if (deltaMs >= 0L) "+" else "-"
+        val totalSec = abs(deltaMs) / 1000L
+        val m = totalSec / 60L
+        val s = totalSec % 60L
+        return if (m > 0L) "${sign}${m}m ${String.format("%02d", s)}s" else "${sign}${s}s"
+    }
+
+    private fun queueNetflixSeek(direction: Int, baseStepMs: Long = 10_000L, immediateCommit: Boolean = false) {
         val mp = vlcPlayer ?: return
         val dur = mp.length
         if (dur <= 0L) return
-        val target = (mp.time + deltaMs).coerceIn(0L, dur)
-        mp.setTime(target)
+
+        val now = System.currentTimeMillis()
+        if (scrubPendingTargetMs < 0L || (now - lastScrubInputMs) > 900L) {
+            scrubStartTimeMs = mp.time.coerceAtLeast(0L)
+            scrubPendingTargetMs = scrubStartTimeMs
+            scrubHoldCount = 0
+        }
+        lastScrubInputMs = now
+        scrubHoldCount++
+
+        val stepMs = if (immediateCommit) {
+            baseStepMs
+        } else {
+            when {
+                scrubHoldCount >= 14 -> 60_000L
+                scrubHoldCount >= 8 -> 30_000L
+                scrubHoldCount >= 4 -> 20_000L
+                else -> baseStepMs
+            }
+        }
+
+        scrubPendingTargetMs = (scrubPendingTargetMs + direction * stepMs).coerceIn(0L, dur)
+        val target = scrubPendingTargetMs
+        val totalDelta = target - scrubStartTimeMs
+
+        userSeekingVod = true
+        binding.vodBottomBar.visibility = View.VISIBLE
+        binding.seekVod.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
+        binding.tvCurrentTime.text = formatTime(target)
+        binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
+        val arrow = if (totalDelta >= 0L) "⏩" else "⏪"
+        binding.tvSeekPreviewPill.text = "$arrow ${formatTime(target)}  (${formatDeltaShort(totalDelta)})"
+        binding.tvSeekPreviewPill.visibility = View.VISIBLE
+        overlayHideJob?.cancel()
+
+        scrubCommitJob?.cancel()
+        if (immediateCommit) {
+            commitPendingSeekNow()
+        } else {
+            scrubCommitJob = lifecycleScope.launch {
+                delay(460L)
+                commitPendingSeekNow()
+            }
+        }
+    }
+
+    private fun commitPendingSeekNow() {
+        scrubCommitJob?.cancel()
+        scrubCommitJob = null
+        val target = scrubPendingTargetMs
+        scrubPendingTargetMs = -1L
+        scrubHoldCount = 0
+        userSeekingVod = false
+        binding.tvSeekPreviewPill.visibility = View.GONE
+        if (target >= 0L) {
+            vlcPlayer?.setTime(target)
+        }
         showOverlayTemporarily()
-        val sec = (deltaMs / 1000L).toInt()
-        showHudBadge(if (sec > 0) "+${sec}s" else "${sec}s")
+    }
+
+    private fun seekBy(deltaMs: Long) {
+        queueNetflixSeek(if (deltaMs >= 0L) 1 else -1, abs(deltaMs), immediateCommit = false)
+    }
+
+    private fun updatePlayPauseIcons(playing: Boolean) {
+        val icon = if (playing) "⏸" else "▶"
+        binding.btnPlayPause.text = icon
+        binding.btnCenterPlayPause.text = icon
     }
 
     private fun togglePlayPause() {
         val mp = vlcPlayer ?: return
         if (mp.isPlaying) {
             mp.pause()
-            binding.btnPlayPause.text = "▶"
+            updatePlayPauseIcons(false)
         } else {
             mp.play()
-            binding.btnPlayPause.text = "⏸"
+            updatePlayPauseIcons(true)
         }
         showOverlayTemporarily()
     }
@@ -1172,16 +1327,35 @@ class PlayerActivity : AppCompatActivity() {
         if (dismissed) nextEpCountdownDismissed = true
     }
 
-    private fun playNextEpisode() {
+    private fun showEpisodesPickerDialog() {
+        if (streamType != StreamType.SERIES || epIds.isEmpty()) return
+        val items = epIds.indices.map { idx ->
+            val mark = if (idx == epIndex) "▶ " else "   "
+            mark + epTitles.getOrElse(idx) { "Episódio ${idx + 1}" }
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Episódios da Temporada")
+            .setItems(items) { _, which ->
+                if (which != epIndex) {
+                    playEpisodeAtIndex(which)
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun playEpisodeAtIndex(targetIdx: Int) {
         cancelNextEpisodeCountdown(dismissed = false)
         nextEpCountdownDismissed = false
+        introSkippedForEpisode = false
+        binding.btnSkipIntro.visibility = View.GONE
         val creds = prefs.getCredentials() ?: return
-        if (epIndex + 1 >= epIds.size) return
+        if (targetIdx !in epIds.indices) return
         saveCurrentWatchPosition()
 
-        epIndex += 1
+        epIndex = targetIdx
         currentStreamId = epIds[epIndex]
-        val nextTitle = epTitles.getOrElse(epIndex) { "Próximo Episódio" }
+        val nextTitle = epTitles.getOrElse(epIndex) { "Episódio ${epIndex + 1}" }
         val nextExt = epExts.getOrElse(epIndex) { "mp4" }
         primaryUrl = creds.buildEpisodeUrl(currentStreamId, nextExt)
         fallbackUrl = ""
@@ -1194,6 +1368,11 @@ class PlayerActivity : AppCompatActivity() {
         Toast.makeText(this, "Reproduzindo: $nextTitle", Toast.LENGTH_SHORT).show()
         playUrlInVlc(primaryUrl)
         showOverlayTemporarily()
+    }
+
+    private fun playNextEpisode() {
+        if (epIndex + 1 >= epIds.size) return
+        playEpisodeAtIndex(epIndex + 1)
     }
 
     override fun onStart() {
@@ -1308,7 +1487,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (vlcPlayer !== mp) return@runOnUiThread
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
-                    binding.btnPlayPause.text = "⏸"
+                    updatePlayPauseIcons(true)
                     val ensureAudio: () -> Unit = {
                         try {
                             if (mp.volume in 0..99) mp.volume = 100
@@ -1355,7 +1534,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 VlcMediaPlayer.Event.Paused -> runOnUiThread {
-                    if (vlcPlayer === mp) binding.btnPlayPause.text = "▶"
+                    if (vlcPlayer === mp) updatePlayPauseIcons(false)
                 }
                 VlcMediaPlayer.Event.Buffering -> runOnUiThread {
                     if (vlcPlayer !== mp) return@runOnUiThread
@@ -1478,18 +1657,27 @@ class PlayerActivity : AppCompatActivity() {
         vodProgressJob = lifecycleScope.launch {
             while (isActive) {
                 val mp = vlcPlayer
-                if (mp != null && !userSeekingVod) {
+                if (mp != null && !userSeekingVod && scrubPendingTargetMs < 0L) {
                     val pos = mp.time.coerceAtLeast(0L)
                     val dur = mp.length.coerceAtLeast(0L)
                     binding.tvCurrentTime.text = formatTime(pos)
-                    binding.tvTotalTime.text = formatTime(dur)
                     if (dur > 0L) {
+                        val rem = (dur - pos).coerceAtLeast(0L)
+                        binding.tvTotalTime.text = "-${formatTime(rem)}"
                         binding.seekVod.progress = ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
+                        val showSkip = streamType == StreamType.SERIES &&
+                            !introSkippedForEpisode &&
+                            !isTouchLocked &&
+                            dur > 600_000L &&
+                            pos in 5_000L..270_000L
+                        binding.btnSkipIntro.visibility = if (showSkip) View.VISIBLE else View.GONE
                         if (streamType == StreamType.SERIES && epIndex >= 0 && epIndex + 1 < epIds.size &&
-                            dur > 60_000L && (dur - pos) in 1L..12_000L
+                            dur > 60_000L && rem in 1L..12_000L
                         ) {
                             startNextEpisodeCountdown()
                         }
+                    } else {
+                        binding.tvTotalTime.text = "00:00"
                     }
                 }
                 delay(1000)
@@ -1509,6 +1697,9 @@ class PlayerActivity : AppCompatActivity() {
         overlayHideJob?.cancel()
         vodProgressJob?.cancel()
         reconnectJob?.cancel()
+        scrubCommitJob?.cancel()
+        scrubPendingTargetMs = -1L
+        userSeekingVod = false
         vlcPlayer?.let { mp ->
             try {
                 mp.setEventListener(null)
