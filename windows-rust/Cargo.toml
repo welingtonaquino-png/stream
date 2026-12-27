@@ -1,6 +1,6 @@
 [package]
 name = "welington-iptv"
-version = "5.2.1"
+version = "5.2.2"
 edition = "2021"
 description = "Welington IPTV Player — Windows Portable Edition (Rust + mpv + QR Sync)"
 
