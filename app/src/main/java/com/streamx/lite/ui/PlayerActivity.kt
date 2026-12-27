@@ -1,5 +1,7 @@
 package com.streamx.lite.ui
 
+import com.streamx.lite.R
+
 import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent

@@ -1,5 +1,7 @@
 package com.streamx.lite.ui
 
+import com.streamx.lite.R
+
 import android.app.Dialog
 import android.graphics.Color
 import android.graphics.Typeface
