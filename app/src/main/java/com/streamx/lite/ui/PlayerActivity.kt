@@ -647,7 +647,7 @@ class PlayerActivity : AppCompatActivity() {
             promptManualOnlineSubtitleSearch("")
             return
         }
-        Toast.makeText(this, "Buscando legendas PT-BR para "$searchTitle"...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Buscando legendas PT-BR para \"$searchTitle\"...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.IO) {
             val client = (application as StreamXApp).okHttpClient
             val (cleaned, list) = com.streamx.lite.data.OnlineSubtitleSearcher.search(
@@ -661,7 +661,7 @@ class PlayerActivity : AppCompatActivity() {
                 if (list.isEmpty()) {
                     AlertDialog.Builder(this@PlayerActivity)
                         .setTitle("Nenhuma legenda encontrada")
-                        .setMessage("Não encontramos legendas para "$cleaned". Tente buscar pelo nome original (em inglês).")
+                        .setMessage("Não encontramos legendas para \"$cleaned\". Tente buscar pelo nome original (em inglês).")
                         .setPositiveButton("Digitar outro nome") { _, _ -> promptManualOnlineSubtitleSearch(cleaned) }
                         .setNegativeButton("Fechar", null)
                         .show()
@@ -753,7 +753,7 @@ class PlayerActivity : AppCompatActivity() {
             .setItems(labels.toTypedArray()) { _, which ->
                 when {
                     which < (if (onlineSubIdx >= 0) onlineSubIdx else extLocalIdx) -> tracks.getOrNull(which)?.let { mp.setSpuTrack(it.id) }
-                    onlineSubIdx >= 0 && which == onlineSubIdx -> searchOnlineSubtitles(binding.tvTitle.text?.toString().orEmpty())
+                    onlineSubIdx >= 0 && which == onlineSubIdx -> searchOnlineSubtitles(binding.tvPlayerTitle.text?.toString().orEmpty())
                     which == extLocalIdx -> srtPickerLauncher.launch(arrayOf("*/*"))
                     which == extUrlIdx -> promptExternalSubtitleUrl()
                     which == syncBaseIdx -> {

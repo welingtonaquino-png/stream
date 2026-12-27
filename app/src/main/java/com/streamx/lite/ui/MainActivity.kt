@@ -1876,7 +1876,7 @@ class MainActivity : AppCompatActivity() {
             promptLiveImdbManualSearch(ch, "")
             return
         }
-        Toast.makeText(this, "Buscando info no IMDb para "$queryTitle"...", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "Buscando info no IMDb para \"$queryTitle\"...", Toast.LENGTH_SHORT).show()
         lifecycleScope.launch(Dispatchers.IO) {
             val client = (application as StreamXApp).okHttpClient
             val info = com.streamx.lite.data.LiveProgramInfoFetcher.fetch(
@@ -1889,7 +1889,7 @@ class MainActivity : AppCompatActivity() {
                 if (info == null) {
                     AlertDialog.Builder(this@MainActivity)
                         .setTitle(queryTitle)
-                        .setMessage("Não encontramos detalhes no IMDb para "$queryTitle". Deseja buscar com outro nome?")
+                        .setMessage("Não encontramos detalhes no IMDb para \"$queryTitle\". Deseja buscar com outro nome?")
                         .setPositiveButton("Digitar nome") { _, _ -> promptLiveImdbManualSearch(ch, queryTitle) }
                         .setNegativeButton("Fechar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
                         .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
@@ -1917,17 +1917,12 @@ class MainActivity : AppCompatActivity() {
                     info.year.takeIf { it.isNotBlank() },
                     info.runtime.takeIf { it.isNotBlank() }
                 ).joinToString("  •  ")
-                if (headerMeta.isNotBlank()) details.append(headerMeta).append("
-")
-                if (info.genres.isNotBlank()) details.append("Gênero: ${info.genres}
-")
-                if (info.director.isNotBlank()) details.append("Direção: ${info.director}
-")
-                if (info.cast.isNotBlank()) details.append("Elenco: ${info.cast}
-")
+                if (headerMeta.isNotBlank()) details.append(headerMeta).append("\n")
+                if (info.genres.isNotBlank()) details.append("Gênero: ${info.genres}\n")
+                if (info.director.isNotBlank()) details.append("Direção: ${info.director}\n")
+                if (info.cast.isNotBlank()) details.append("Elenco: ${info.cast}\n")
                 if (info.synopsis.isNotBlank()) {
-                    details.append("
-").append(info.synopsis)
+                    details.append("\n").append(info.synopsis)
                 }
                 val scroll = android.widget.ScrollView(this@MainActivity).apply {
                     layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
