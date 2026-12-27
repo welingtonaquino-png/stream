@@ -30,6 +30,8 @@ data class QrPairingPayload(
  * Favorites + Categories + Watch History from the mobile app via QR Code.
  */
 class QrPairingServer(
+    private val exportProvider: (() -> JSONObject?)? = null,
+    private val onExported: (() -> Unit)? = null,
     private val onPayloadReceived: (QrPairingPayload) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
@@ -121,6 +123,31 @@ class QrPairingServer(
                     if (k == "content-length") contentLength = v.toIntOrNull() ?: 0
                     if (k == "content-type") contentType = v.lowercase()
                 }
+            }
+
+            if (method == "GET" && path.startsWith("/export")) {
+                val query = path.substringAfter("?", "")
+                var reqToken = ""
+                for (pair in query.split("&")) {
+                    val eq = pair.indexOf('=')
+                    if (eq > 0 && pair.substring(0, eq) == "t") {
+                        reqToken = URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim()
+                    }
+                }
+                if (reqToken != token) {
+                    writeResponse(socket, 403, "application/json", """{"ok":false,"error":"invalid_token"}""")
+                    return
+                }
+                val exported = try { exportProvider?.invoke() } catch (_: Throwable) { null }
+                if (exported == null) {
+                    writeResponse(socket, 404, "application/json", """{"ok":false,"error":"no_account"}""")
+                    return
+                }
+                writeResponse(socket, 200, "application/json; charset=utf-8", exported.toString())
+                onExported?.let { cb ->
+                    Handler(Looper.getMainLooper()).post { cb() }
+                }
+                return
             }
 
             if (method == "GET" && path.startsWith("/pair")) {

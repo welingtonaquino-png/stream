@@ -22,7 +22,12 @@ import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityLoginBinding
 import com.streamx.lite.model.Credentials
+import android.net.Uri
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import com.streamx.lite.net.QrPairingServer
+import okhttp3.Request
+import org.json.JSONObject
 import com.streamx.lite.updater.AppUpdater
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -34,6 +39,13 @@ class LoginActivity : AppCompatActivity() {
     private lateinit var prefs: PrefsManager
     private var pairingServer: QrPairingServer? = null
     private var pairingDialog: AlertDialog? = null
+
+    private val pullFromTvScanner = registerForActivityResult(ScanContract()) { result ->
+        val scanned = result.contents?.trim().orEmpty()
+        if (scanned.isNotBlank()) {
+            pullAccountFromTv(scanned)
+        }
+    }
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(ThemeUtils.wrapContextWithFontScale(newBase))
@@ -86,7 +98,27 @@ class LoginActivity : AppCompatActivity() {
         }
 
         binding.btnQrLogin.setOnClickListener {
-            showQrPairingDialog()
+            val options = arrayOf(
+                "📥 Puxar conta da TV Box (Ler QR Code da TV)",
+                "📺 Mostrar QR Code nesta tela (Receber do Celular)"
+            )
+            AlertDialog.Builder(this)
+                .setTitle("Conectar por QR Code")
+                .setItems(options) { _, which ->
+                    if (which == 0) {
+                        val opts = ScanOptions().apply {
+                            setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                            setPrompt("Aponte a câmera para o QR Code na tela da TV Box")
+                            setBeepEnabled(true)
+                            setOrientationLocked(false)
+                        }
+                        pullFromTvScanner.launch(opts)
+                    } else {
+                        showQrPairingDialog()
+                    }
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
 
         val updater = AppUpdater(this, (application as StreamXApp).okHttpClient)
@@ -119,6 +151,63 @@ class LoginActivity : AppCompatActivity() {
             }
             .setNegativeButton("Cancelar", null)
             .show()
+    }
+
+    private fun pullAccountFromTv(scannedUrl: String) {
+        val uri = try { Uri.parse(scannedUrl) } catch (_: Exception) { null }
+        val host = uri?.host.orEmpty()
+        val port = uri?.port ?: -1
+        val token = uri?.getQueryParameter("t").orEmpty()
+        if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
+            Toast.makeText(this, "QR Code inválido. Gere o QR Code nas Configurações da TV Box.", Toast.LENGTH_LONG).show()
+            return
+        }
+        binding.tvStatus.text = "Conectando à TV Box para puxar a conta..."
+        val exportUrl = "http://$host:$port/export?t=$token"
+        lifecycleScope.launch(Dispatchers.IO) {
+            try {
+                val client = (application as StreamXApp).okHttpClient
+                val body = client.newCall(Request.Builder().url(exportUrl).get().build()).execute().use { resp ->
+                    if (!resp.isSuccessful) throw IllegalStateException("TV Box sem conta ativa (${resp.code}).")
+                    resp.body?.string().orEmpty()
+                }
+                val obj = JSONObject(body)
+                val mode = obj.optString("mode", "xtream")
+                val server = obj.optString("server").trim()
+                val user = obj.optString("username").trim()
+                val pass = obj.optString("password").trim()
+                val syncData = obj.optJSONObject("sync_data")
+                val newCreds = when {
+                    mode == "m3u" || user == Credentials.M3U_USER_SENTINEL -> {
+                        if (server.isBlank()) null else Credentials.forM3u(server)
+                    }
+                    server.isNotBlank() && user.isNotBlank() && pass.isNotBlank() -> {
+                        Credentials(server, user, pass)
+                    }
+                    else -> null
+                }
+                val syncedCount = syncData?.let { IptvDatabase(this@LoginActivity).importUserStateJson(it) } ?: 0
+                withContext(Dispatchers.Main) {
+                    if (newCreds != null) {
+                        binding.etServer.setText(newCreds.serverUrl)
+                        if (!newCreds.isM3u) {
+                            binding.etUsername.setText(newCreds.username)
+                            binding.etPassword.setText(newCreds.password)
+                        }
+                        val extra = if (syncedCount > 0) " (+$syncedCount itens)" else ""
+                        binding.tvStatus.text = "Conta recebida da TV Box$extra! Conectando..."
+                        authenticate(newCreds)
+                    } else {
+                        binding.tvStatus.text = "Nenhuma conta encontrada na TV Box."
+                    }
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    binding.tvStatus.text = "Erro ao puxar da TV: ${e.message}"
+                    Toast.makeText(this@LoginActivity, "Erro: ${e.message}", Toast.LENGTH_LONG).show()
+                }
+            }
+        }
     }
 
     private fun showQrPairingDialog() {
