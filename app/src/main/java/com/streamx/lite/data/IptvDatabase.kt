@@ -8,7 +8,7 @@ import com.streamx.lite.model.CategoryItem
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 
-class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 3) {
+class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 4) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -47,6 +47,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         db.execSQL("CREATE INDEX idx_streams_type_name ON streams(type, name)")
         createV2Tables(db)
         createV3Tables(db)
+        createV4Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -56,6 +57,21 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         if (oldVersion < 3) {
             createV3Tables(db)
         }
+        if (oldVersion < 4) {
+            createV4Tables(db)
+        }
+    }
+
+    private fun createV4Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS pinned_categories (
+                category_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                PRIMARY KEY (category_id, type)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createV3Tables(db: SQLiteDatabase) {
@@ -153,18 +169,29 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val db = readableDatabase
         val sql = """
             SELECT c.id, c.name, COUNT(s.stream_id) AS cnt,
-                   CASE WHEN pb.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_locked
+                   CASE WHEN pb.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_locked,
+                   CASE WHEN pc.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
             FROM categories c
             LEFT JOIN streams s ON s.type = c.type AND s.category_id = c.id
             LEFT JOIN parental_blocked pb ON pb.category_id = c.id AND pb.type = c.type
             LEFT JOIN hidden_categories hc ON hc.category_id = c.id AND hc.type = c.type
+            LEFT JOIN pinned_categories pc ON pc.category_id = c.id AND pc.type = c.type
             WHERE c.type = ? AND hc.category_id IS NULL
             GROUP BY c.id, c.name
-            ORDER BY c.name ASC
+            ORDER BY is_pinned DESC, c.name ASC
         """.trimIndent()
         db.rawQuery(sql, arrayOf(type)).use { c ->
             while (c.moveToNext()) {
-                list.add(CategoryItem(c.getString(0), c.getString(1), type, c.getInt(2), c.getInt(3) == 1))
+                list.add(
+                    CategoryItem(
+                        id = c.getString(0),
+                        name = c.getString(1),
+                        type = type,
+                        count = c.getInt(2),
+                        isLocked = c.getInt(3) == 1,
+                        isPinned = c.getInt(4) == 1
+                    )
+                )
             }
         }
         return list
@@ -177,7 +204,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         favoritesOnly: Boolean,
         hideBlocked: Boolean,
         limit: Int,
-        offset: Int
+        offset: Int,
+        sortAlphabetical: Boolean = false
     ): List<StreamItem> {
         val list = ArrayList<StreamItem>(limit)
         val db = readableDatabase
@@ -211,7 +239,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
             $where
-            ORDER BY s.rowid ASC
+            ${if (sortAlphabetical) "ORDER BY s.name COLLATE NOCASE ASC" else "ORDER BY s.rowid ASC"}
             LIMIT $limit OFFSET $offset
         """.trimIndent()
 
@@ -458,5 +486,71 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
 
     fun unhideAllCategories(): Int {
         return writableDatabase.delete("hidden_categories", null, null)
+    }
+
+    // --- Pinned Categories ---
+    fun setCategoryPinned(categoryId: String, type: String, pinned: Boolean) {
+        val db = writableDatabase
+        if (pinned) {
+            val cv = ContentValues().apply {
+                put("category_id", categoryId)
+                put("type", type)
+            }
+            db.insertWithOnConflict("pinned_categories", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } else {
+            db.delete("pinned_categories", "category_id = ? AND type = ?", arrayOf(categoryId, type))
+        }
+    }
+
+    // --- Persist resolved fallback artwork ---
+    fun updateStreamIcon(streamId: String, type: String, iconUrl: String) {
+        if (streamId.isBlank() || iconUrl.isBlank()) return
+        val cv = ContentValues().apply { put("icon_url", iconUrl) }
+        writableDatabase.update("streams", cv, "stream_id = ? AND type = ?", arrayOf(streamId, type))
+    }
+
+    // --- Unified Global Search across Live TV, Movies, and Series ---
+    fun searchGlobal(query: String, hideBlocked: Boolean, limit: Int = 80): List<StreamItem> {
+        val q = query.trim()
+        if (q.isBlank()) return emptyList()
+        val list = ArrayList<StreamItem>()
+        val db = readableDatabase
+        val blockedClause = if (hideBlocked) "AND pb.category_id IS NULL " else ""
+        val sql = """
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            WHERE s.name LIKE ? $blockedClause
+            ORDER BY CASE s.type WHEN 'live' THEN 0 WHEN 'vod' THEN 1 ELSE 2 END, s.name COLLATE NOCASE ASC
+            LIMIT $limit
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf("%$q%")).use { c ->
+            while (c.moveToNext()) {
+                list.add(
+                    StreamItem(
+                        streamId = c.getString(0),
+                        name = c.getString(1),
+                        type = c.getString(2),
+                        categoryId = c.getString(3),
+                        iconUrl = c.getString(4),
+                        containerExtension = c.getString(5),
+                        isFavorite = c.getInt(6) == 1
+                    )
+                )
+            }
+        }
+        return list
+    }
+
+    // --- Recent Live Channels lookup preserving order ---
+    fun getLiveStreamsByIds(ids: List<String>): List<StreamItem> {
+        if (ids.isEmpty()) return emptyList()
+        val out = ArrayList<StreamItem>(ids.size)
+        for (id in ids) {
+            getStreamById(id, StreamType.LIVE)?.let { out.add(it) }
+        }
+        return out
     }
 }

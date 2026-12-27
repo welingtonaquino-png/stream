@@ -31,6 +31,7 @@ import com.streamx.lite.R
 import com.streamx.lite.StreamXApp
 import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
+import com.streamx.lite.data.ArtworkFallbackResolver
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityMainBinding
 import com.streamx.lite.model.CategoryItem
@@ -56,6 +57,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var prefs: PrefsManager
     private lateinit var db: IptvDatabase
     private lateinit var repo: XtreamRepository
+    private lateinit var artworkResolver: ArtworkFallbackResolver
     private lateinit var updater: AppUpdater
     private lateinit var creds: Credentials
 
@@ -79,6 +81,7 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressMs = 0L
     private var parentalUnlocked = false
     private var searchQuery = ""
+    private var globalSearchMode = false
 
     private var currentOffset = 0
     private var isLoadingPage = false
@@ -102,6 +105,7 @@ class MainActivity : AppCompatActivity() {
         val app = application as StreamXApp
         db = IptvDatabase(this)
         repo = XtreamRepository(app.okHttpClient, db)
+        artworkResolver = ArtworkFallbackResolver(app.okHttpClient, db)
         updater = AppUpdater(this, app.okHttpClient)
 
         binding = ActivityMainBinding.inflate(layoutInflater)
@@ -248,15 +252,31 @@ class MainActivity : AppCompatActivity() {
             onSelect = { cat -> selectCategory(cat) },
             onLongClick = { cat ->
                 if (cat.id != "ALL") {
+                    val pinLabel = if (cat.isPinned) "Desafixar do topo" else "Fixar no topo 📌"
+                    val actions = arrayOf(pinLabel, "Ocultar categoria")
                     AlertDialog.Builder(this)
-                        .setTitle("Ocultar categoria")
-                        .setMessage("Deseja ocultar '${cat.name}' da lista? Você pode reexibir depois em Config.")
-                        .setPositiveButton("Ocultar") { _, _ ->
-                            lifecycleScope.launch(Dispatchers.IO) {
-                                db.setCategoryHidden(cat.id, cat.type, true)
-                                withContext(Dispatchers.Main) {
-                                    Toast.makeText(this@MainActivity, "'${cat.name}' ocultada.", Toast.LENGTH_SHORT).show()
-                                    loadCategoriesAndResetStreams()
+                        .setTitle(cat.name)
+                        .setItems(actions) { _, which ->
+                            when (which) {
+                                0 -> {
+                                    val nextPin = !cat.isPinned
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        db.setCategoryPinned(cat.id, cat.type, nextPin)
+                                        withContext(Dispatchers.Main) {
+                                            val msg = if (nextPin) "'${cat.name}' fixada no topo." else "'${cat.name}' desafixada."
+                                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                            loadCategoriesAndResetStreams()
+                                        }
+                                    }
+                                }
+                                1 -> {
+                                    lifecycleScope.launch(Dispatchers.IO) {
+                                        db.setCategoryHidden(cat.id, cat.type, true)
+                                        withContext(Dispatchers.Main) {
+                                            Toast.makeText(this@MainActivity, "'${cat.name}' ocultada.", Toast.LENGTH_SHORT).show()
+                                            loadCategoriesAndResetStreams()
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -271,6 +291,7 @@ class MainActivity : AppCompatActivity() {
         channelGuideAdapter = ChannelGuideAdapter(
             scope = lifecycleScope,
             repo = repo,
+            artworkResolver = artworkResolver,
             creds = creds,
             onFocusChannel = { item, epg ->
                 focusedChannel = item
@@ -306,6 +327,8 @@ class MainActivity : AppCompatActivity() {
         )
 
         posterGridAdapter = PosterGridAdapter(
+            scope = lifecycleScope,
+            artworkResolver = artworkResolver,
             onClick = { item -> openVodOrSeries(item) },
             onToggleFavorite = { item, pos ->
                 lifecycleScope.launch(Dispatchers.IO) {
@@ -367,6 +390,10 @@ class MainActivity : AppCompatActivity() {
         binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
         binding.btnMobileCategory.visibility = if (!hideCats && compactMobile) View.VISIBLE else View.GONE
         binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
+        val showSort = !favoritesMode && !continueMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
+        binding.btnSort.visibility = if (showSort) View.VISIBLE else View.GONE
+        binding.btnRecentChannels.visibility = if (!favoritesMode && !continueMode && currentType == StreamType.LIVE) View.VISIBLE else View.GONE
+        binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
 
         if (gridMode) {
             releaseMiniPlayer()
@@ -462,6 +489,29 @@ class MainActivity : AppCompatActivity() {
                 .setNegativeButton("Fechar", null)
                 .show()
         }
+        binding.btnGlobalSearch.setOnClickListener {
+            globalSearchMode = !globalSearchMode
+            binding.btnGlobalSearch.isSelected = globalSearchMode
+            binding.etSearch.hint = if (globalSearchMode) "Buscar em TUDO (TV, Filmes, Séries)..." else getString(R.string.search_hint)
+            if (searchQuery.isNotBlank()) {
+                resetAndLoadStreams()
+            } else {
+                val msg = if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)." else "Busca apenas na aba atual."
+                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+            }
+        }
+
+        binding.btnRecentChannels.setOnClickListener {
+            showRecentChannelsDialog()
+        }
+
+        binding.btnSort.setOnClickListener {
+            val nextAlpha = !prefs.isSortAlphabetical()
+            prefs.setSortAlphabetical(nextAlpha)
+            binding.btnSort.text = if (nextAlpha) "Ordem: A–Z" else "Ordem: Padrão"
+            resetAndLoadStreams()
+        }
+
         binding.btnSync.setOnClickListener { runSync() }
         binding.btnSettings.setOnClickListener { showSettingsDialog() }
         binding.btnUpdate.setOnClickListener {
@@ -503,17 +553,29 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch {
             Toast.makeText(this@MainActivity, "Carregando guia de ${ch.name}...", Toast.LENGTH_SHORT).show()
             val list = repo.getFullDayEpg(creds, ch.streamId)
+            val nowMs = System.currentTimeMillis()
             val lines = if (list.isEmpty()) {
                 arrayOf("Nenhuma programação disponível no servidor para este canal.")
             } else {
                 list.map { p ->
                     val time = if (p.startLabel.isNotEmpty()) "${p.startLabel} - ${p.endLabel}  |  " else ""
-                    "$time${p.title}"
+                    val bell = if (p.startMs > nowMs) "🔔 " else ""
+                    "$bell$time${p.title}"
                 }.toTypedArray()
             }
             AlertDialog.Builder(this@MainActivity)
-                .setTitle("Programação: ${ch.name}")
-                .setItems(lines, null)
+                .setTitle("Programação: ${ch.name} (clique para lembrar)")
+                .setItems(lines) { _, which ->
+                    val prog = list.getOrNull(which) ?: return@setItems
+                    if (prog.startMs > System.currentTimeMillis()) {
+                        val app = application as StreamXApp
+                        val ok = app.scheduleProgramReminder(ch, prog, creds)
+                        val msg = if (ok) "🔔 Lembrete agendado para ${prog.startLabel}: ${prog.title}" else "Programa já começou."
+                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                    } else {
+                        Toast.makeText(this@MainActivity, "Este programa já começou ou terminou.", Toast.LENGTH_SHORT).show()
+                    }
+                }
                 .setPositiveButton("Fechar", null)
                 .show()
         }
@@ -535,10 +597,23 @@ class MainActivity : AppCompatActivity() {
         val sleepMin = app.getSleepRemainingMinutes()
         val sleepLabel = if (sleepMin > 0) "Sleep Timer: ${sleepMin} min restantes" else "Sleep Timer: Desativado"
 
+        val subSizeName = when (prefs.getSubtitleSize()) { 0 -> "Pequena"; 2 -> "Grande"; else -> "Média" }
+        val subColorName = if (prefs.getSubtitleColor() == 1) "Amarela" else "Branca"
+        val subLabel = "Legendas: $subSizeName / $subColorName"
+
+        val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2s)"; 2 -> "Estável (5s)"; else -> "Rápido (800ms)" }
+        val bufLabel = "Perfil de Buffer: $bufName"
+        val clockLabel = if (prefs.isPlayerClockEnabled()) "Relógio no player: ATIVADO" else "Relógio no player: DESATIVADO"
+        val bootLabel = if (prefs.isLaunchOnBoot()) "Iniciar ao ligar TV Box: ATIVADO" else "Iniciar ao ligar TV Box: DESATIVADO"
+
         val options = arrayOf(
             autoStartLabel,
+            bootLabel,
+            bufLabel,
             resLabel,
+            clockLabel,
             sleepLabel,
+            subLabel,
             "Servidores / Perfis (Multi-lista)",
             "Reexibir categorias ocultas",
             pinLabel,
@@ -555,6 +630,22 @@ class MainActivity : AppCompatActivity() {
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
                     1 -> {
+                        val next = !prefs.isLaunchOnBoot()
+                        prefs.setLaunchOnBoot(next)
+                        Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
+                    }
+                    2 -> {
+                        val nextBuf = (prefs.getBufferProfile() + 1) % 3
+                        prefs.setBufferProfile(nextBuf)
+                        app.releaseSharedPlayer()
+                        val msg = when (nextBuf) {
+                            1 -> "Buffer Normal (2s) ativado."
+                            2 -> "Buffer Estável (5s) ativado para internet oscilando."
+                            else -> "Buffer Rápido (800ms) ativado."
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    3 -> {
                         val nextH = when (prefs.getMaxVideoHeight()) {
                             0 -> 1080
                             1080 -> 720
@@ -569,9 +660,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    2 -> showSleepTimerDialog()
-                    3 -> showServerProfilesDialog()
                     4 -> {
+                        val next = !prefs.isPlayerClockEnabled()
+                        prefs.setPlayerClockEnabled(next)
+                        Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
+                    }
+                    5 -> showSleepTimerDialog()
+                    6 -> showSubtitleStyleDialog()
+                    7 -> showServerProfilesDialog()
+                    8 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -580,8 +677,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    5 -> configureParentalPin()
-                    6 -> {
+                    9 -> configureParentalPin()
+                    10 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -595,6 +692,49 @@ class MainActivity : AppCompatActivity() {
                         }
                     }
                 }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun showRecentChannelsDialog() {
+        lifecycleScope.launch {
+            val ids = prefs.getRecentLiveChannelIds()
+            val channels = withContext(Dispatchers.IO) { db.getLiveStreamsByIds(ids) }
+            if (channels.isEmpty()) {
+                Toast.makeText(this@MainActivity, "Nenhum canal recente ainda.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val names = channels.mapIndexed { idx, c -> "${idx + 1}. ${c.name}" }.toTypedArray()
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Últimos Canais Assistidos")
+                .setItems(names) { _, which ->
+                    channels.getOrNull(which)?.let { ch -> openFullPlayer(ch) }
+                }
+                .setNegativeButton("Fechar", null)
+                .show()
+        }
+    }
+
+    private fun showSubtitleStyleDialog() {
+        val options = arrayOf(
+            "Tamanho: Pequena",
+            "Tamanho: Média (Padrão)",
+            "Tamanho: Grande",
+            "Cor: Branca com contorno preto",
+            "Cor: Amarela com contorno preto"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Estilo das Legendas")
+            .setItems(options) { _, which ->
+                when (which) {
+                    0 -> prefs.setSubtitleSize(0)
+                    1 -> prefs.setSubtitleSize(1)
+                    2 -> prefs.setSubtitleSize(2)
+                    3 -> prefs.setSubtitleColor(0)
+                    4 -> prefs.setSubtitleColor(1)
+                }
+                Toast.makeText(this, "Estilo de legenda atualizado.", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Fechar", null)
             .show()
@@ -859,10 +999,12 @@ class MainActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                if (continueMode) {
+                if (globalSearchMode && searchQuery.isNotBlank()) {
+                    db.searchGlobal(searchQuery, shouldHideBlocked(), 80)
+                } else if (continueMode) {
                     db.getContinueWatchingStreams(30)
                 } else {
-                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0)
+                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
                 }
             }
             if (isPosterGridMode()) {
@@ -872,7 +1014,7 @@ class MainActivity : AppCompatActivity() {
             }
             binding.tvEmpty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
             currentOffset = page.size
-            endReached = continueMode || page.size < pageSize
+            endReached = continueMode || (globalSearchMode && searchQuery.isNotBlank()) || page.size < pageSize
             isLoadingPage = false
         }
     }
@@ -881,7 +1023,7 @@ class MainActivity : AppCompatActivity() {
         isLoadingPage = true
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset)
+                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
             }
             if (page.isEmpty()) {
                 endReached = true

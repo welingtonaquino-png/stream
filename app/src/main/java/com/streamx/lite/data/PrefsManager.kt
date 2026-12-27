@@ -103,14 +103,25 @@ class PrefsManager(context: Context) {
     // Last / Previous Live Channel (Recall + Auto-Start)
     fun recordLiveChannel(streamId: String) {
         val currentLast = prefs.getString("last_live_id", "") ?: ""
+        val ed = prefs.edit()
         if (currentLast.isNotBlank() && currentLast != streamId) {
-            prefs.edit()
-                .putString("prev_live_id", currentLast)
-                .putString("last_live_id", streamId)
-                .apply()
-        } else {
-            prefs.edit().putString("last_live_id", streamId).apply()
+            ed.putString("prev_live_id", currentLast)
         }
+        ed.putString("last_live_id", streamId)
+
+        // Maintain up to 10 most recent Live channels
+        val recents = getRecentLiveChannelIds().toMutableList()
+        recents.remove(streamId)
+        recents.add(0, streamId)
+        while (recents.size > 10) recents.removeAt(recents.lastIndex)
+        ed.putString("recent_live_ids", recents.joinToString(","))
+        ed.apply()
+    }
+
+    fun getRecentLiveChannelIds(): List<String> {
+        val raw = prefs.getString("recent_live_ids", "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split(",").filter { it.isNotBlank() }
     }
 
     fun getLastLiveChannelId(): String = prefs.getString("last_live_id", "") ?: ""
@@ -131,5 +142,40 @@ class PrefsManager(context: Context) {
     fun getMaxVideoHeight(): Int = prefs.getInt("max_video_height", 0)
     fun setMaxVideoHeight(height: Int) {
         prefs.edit().putInt("max_video_height", height).apply()
+    }
+
+    // Subtitle appearance: size (0=Pequena, 1=Media, 2=Grande), color (0=Branca, 1=Amarela)
+    fun getSubtitleSize(): Int = prefs.getInt("sub_size", 1)
+    fun setSubtitleSize(size: Int) {
+        prefs.edit().putInt("sub_size", size).apply()
+    }
+
+    fun getSubtitleColor(): Int = prefs.getInt("sub_color", 0)
+    fun setSubtitleColor(color: Int) {
+        prefs.edit().putInt("sub_color", color).apply()
+    }
+
+    // Movies & Series sort mode (false = server order/newest, true = A-Z)
+    fun isSortAlphabetical(): Boolean = prefs.getBoolean("sort_alpha", false)
+    fun setSortAlphabetical(alpha: Boolean) {
+        prefs.edit().putBoolean("sort_alpha", alpha).apply()
+    }
+
+    // Launch app automatically on TV Box boot
+    fun isLaunchOnBoot(): Boolean = prefs.getBoolean("launch_on_boot", false)
+    fun setLaunchOnBoot(enabled: Boolean) {
+        prefs.edit().putBoolean("launch_on_boot", enabled).apply()
+    }
+
+    // Buffer profile: 0=Rapido (800ms), 1=Normal (2s), 2=Estavel (5s)
+    fun getBufferProfile(): Int = prefs.getInt("buffer_profile", 0)
+    fun setBufferProfile(profile: Int) {
+        prefs.edit().putInt("buffer_profile", profile.coerceIn(0, 2)).apply()
+    }
+
+    // Discreet corner clock during fullscreen playback
+    fun isPlayerClockEnabled(): Boolean = prefs.getBoolean("player_clock", false)
+    fun setPlayerClockEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("player_clock", enabled).apply()
     }
 }

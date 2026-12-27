@@ -67,7 +67,7 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Welington IPTV Player ${{ steps.ver.outputs.tag }}
-          body: "Welington IPTV Player v3.0: Modo Mobile responsivo automático para celulares, episódios vistos (✓) com foco no próximo, ocultar categorias, selo técnico no player (resolução/fps/codec), Sleep Timer, atualização silenciosa 24h e troca rápida de servidores (Multi-lista)."
+          body: "Welington IPTV Player v3.2: Início automático ao ligar a TV Box, lembretes no Guia EPG 24h (🔔), histórico dos últimos 10 canais, perfil de buffer ajustável (Rápido/Normal/Estável), busca global unificada e relógio discreto fixo no player."
           files: |
             StreamX-Lite-TV.apk
             version.json

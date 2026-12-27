@@ -29,7 +29,14 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import android.content.Intent
+import androidx.appcompat.app.AlertDialog
 import com.streamx.lite.data.PrefsManager
+import com.streamx.lite.model.Credentials
+import com.streamx.lite.model.EpgProgram
+import com.streamx.lite.model.StreamItem
+import com.streamx.lite.model.StreamType
+import com.streamx.lite.ui.PlayerActivity
 import okhttp3.OkHttpClient
 import java.io.File
 import java.lang.ref.WeakReference
@@ -216,12 +223,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
             applyTrackPreferences(it)
             return it
         }
-        // Snappy Live TV zapping buffer (800ms initial playback)
-        val loadControl = DefaultLoadControl.Builder()
-            .setBufferDurationsMs(3_500, 12_000, 800, 1_800)
-            .setTargetBufferBytes(8 * 1024 * 1024)
-            .setPrioritizeTimeOverSizeThresholds(false)
-            .build()
+        val loadControl = buildLiveLoadControl()
         val dsFactory = OkHttpDataSource.Factory(okHttpClient)
             .setUserAgent("StreamXLiteTV/2.8 (Android)")
         return ExoPlayer.Builder(this, buildRenderersFactory())
@@ -261,6 +263,79 @@ class StreamXApp : Application(), ImageLoaderFactory {
         val rem = sleepEndMs - System.currentTimeMillis()
         if (rem <= 0L) return 0
         return ((rem + 59_999L) / 60_000L).toInt()
+    }
+
+    @OptIn(UnstableApi::class)
+    fun buildLiveLoadControl(): DefaultLoadControl {
+        return when (PrefsManager(this).getBufferProfile()) {
+            1 -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(6_000, 18_000, 2_000, 3_500)
+                .setTargetBufferBytes(10 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            2 -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(12_000, 30_000, 5_000, 7_000)
+                .setTargetBufferBytes(14 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            else -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(3_500, 12_000, 800, 1_800)
+                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    fun buildVodLoadControl(): DefaultLoadControl {
+        return when (PrefsManager(this).getBufferProfile()) {
+            1 -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(12_000, 30_000, 2_500, 5_000)
+                .setTargetBufferBytes(14 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            2 -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(20_000, 45_000, 5_000, 8_000)
+                .setTargetBufferBytes(18 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+            else -> DefaultLoadControl.Builder()
+                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
+                .setTargetBufferBytes(12 * 1024 * 1024)
+                .setPrioritizeTimeOverSizeThresholds(false)
+                .build()
+        }
+    }
+
+    fun scheduleProgramReminder(channel: StreamItem, program: EpgProgram, creds: Credentials): Boolean {
+        val delayMs = program.startMs - System.currentTimeMillis()
+        if (delayMs <= 0L) return false
+        mainHandler.postDelayed({
+            val act = currentActivityRef?.get()
+            if (act != null && !act.isFinishing && !act.isDestroyed) {
+                try {
+                    AlertDialog.Builder(act)
+                        .setTitle("🔔 Vai começar agora")
+                        .setMessage("${program.title}\nCanal: ${channel.name} (${program.startLabel})")
+                        .setPositiveButton("Ir para o canal") { _, _ ->
+                            val i = Intent(act, PlayerActivity::class.java).apply {
+                                putExtra("title", channel.name)
+                                putExtra("url", creds.buildStreamUrl(channel, preferHls = false))
+                                putExtra("fallback_url", creds.buildStreamUrl(channel, preferHls = true))
+                                putExtra("stream_id", channel.streamId)
+                                putExtra("stream_type", StreamType.LIVE)
+                                putExtra("category_id", channel.categoryId)
+                                putExtra("category_name", "Lembrete")
+                            }
+                            act.startActivity(i)
+                        }
+                        .setNegativeButton("Agora não", null)
+                        .show()
+                } catch (_: Exception) {
+                }
+            }
+        }, delayMs)
+        return true
     }
 
     fun releaseSharedPlayer() {

@@ -6,6 +6,7 @@ import android.view.ViewGroup
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.streamx.lite.R
+import com.streamx.lite.data.ArtworkFallbackResolver
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ItemCategoryBinding
 import com.streamx.lite.databinding.ItemChannelEpgBinding
@@ -51,8 +52,9 @@ class CategoryAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
+        val pinPrefix = if (item.isPinned) "📌 " else ""
         val lockPrefix = if (item.isLocked) "🔒 " else ""
-        val label = if (item.count > 0) "$lockPrefix${item.name} (${item.count})" else "$lockPrefix${item.name}"
+        val label = if (item.count > 0) "$pinPrefix$lockPrefix${item.name} (${item.count})" else "$pinPrefix$lockPrefix${item.name}"
         holder.binding.tvCategoryName.text = label
         holder.binding.tvCategoryName.isSelected = item.id == selectedId
         holder.binding.tvCategoryName.setOnClickListener {
@@ -145,6 +147,8 @@ class QuickChannelAdapter(
     override fun onViewRecycled(holder: VH) {
         holder.epgJob?.cancel()
         holder.epgJob = null
+        holder.logoJob?.cancel()
+        holder.logoJob = null
         super.onViewRecycled(holder)
     }
 
@@ -168,6 +172,7 @@ class QuickChannelAdapter(
 class ChannelGuideAdapter(
     private val scope: CoroutineScope,
     private val repo: XtreamRepository,
+    private val artworkResolver: ArtworkFallbackResolver,
     private val creds: Credentials,
     private val onFocusChannel: (StreamItem, EpgNowNext?) -> Unit,
     private val onClickChannel: (StreamItem, EpgNowNext?) -> Unit,
@@ -219,6 +224,7 @@ class ChannelGuideAdapter(
 
     inner class VH(val binding: ItemChannelEpgBinding) : RecyclerView.ViewHolder(binding.root) {
         var epgJob: Job? = null
+        var logoJob: Job? = null
     }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
@@ -229,20 +235,38 @@ class ChannelGuideAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         holder.epgJob?.cancel()
+        holder.logoJob?.cancel()
 
         holder.binding.root.isSelected = item.streamId == activeStreamId
         holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
         holder.binding.tvName.text = item.name
         holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
 
+        fun triggerLogoFallback() {
+            holder.logoJob?.cancel()
+            holder.logoJob = scope.launch {
+                val fallback = artworkResolver.resolveFallback(item)
+                if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
+                    items[position] = items[position].copy(iconUrl = fallback)
+                    holder.binding.ivLogo.load(fallback) {
+                        size(96, 96)
+                        placeholder(R.drawable.ic_placeholder_tv)
+                        error(R.drawable.ic_placeholder_tv)
+                    }
+                }
+            }
+        }
+
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivLogo.load(item.iconUrl) {
                 size(96, 96)
                 placeholder(R.drawable.ic_placeholder_tv)
                 error(R.drawable.ic_placeholder_tv)
+                listener(onError = { _, _ -> triggerLogoFallback() })
             }
         } else {
             holder.binding.ivLogo.setImageResource(R.drawable.ic_placeholder_tv)
+            triggerLogoFallback()
         }
 
         if (item.type == StreamType.LIVE) {
@@ -316,6 +340,8 @@ class ChannelGuideAdapter(
 }
 
 class PosterGridAdapter(
+    private val scope: CoroutineScope,
+    private val artworkResolver: ArtworkFallbackResolver,
     private val onClick: (StreamItem) -> Unit,
     private val onToggleFavorite: (StreamItem, Int) -> Unit
 ) : RecyclerView.Adapter<PosterGridAdapter.VH>() {
@@ -341,7 +367,9 @@ class PosterGridAdapter(
         }
     }
 
-    inner class VH(val binding: ItemPosterBinding) : RecyclerView.ViewHolder(binding.root)
+    inner class VH(val binding: ItemPosterBinding) : RecyclerView.ViewHolder(binding.root) {
+        var artJob: Job? = null
+    }
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemPosterBinding.inflate(LayoutInflater.from(parent.context), parent, false)
@@ -355,20 +383,45 @@ class PosterGridAdapter(
             else item.containerExtension.uppercase().ifBlank { "HD" }
         holder.binding.btnPosterFav.text = if (item.isFavorite) "★" else "☆"
 
+        holder.artJob?.cancel()
+
+        fun triggerPosterFallback() {
+            holder.artJob?.cancel()
+            holder.artJob = scope.launch {
+                val fallback = artworkResolver.resolveFallback(item)
+                if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
+                    items[position] = items[position].copy(iconUrl = fallback)
+                    holder.binding.ivPoster.load(fallback) {
+                        size(180, 270)
+                        placeholder(R.drawable.ic_placeholder_tv)
+                        error(R.drawable.ic_placeholder_tv)
+                    }
+                }
+            }
+        }
+
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivPoster.load(item.iconUrl) {
                 size(180, 270)
                 placeholder(R.drawable.ic_placeholder_tv)
                 error(R.drawable.ic_placeholder_tv)
+                listener(onError = { _, _ -> triggerPosterFallback() })
             }
         } else {
             holder.binding.ivPoster.setImageResource(R.drawable.ic_placeholder_tv)
+            triggerPosterFallback()
         }
 
         holder.binding.root.setOnClickListener { onClick(item) }
         holder.binding.btnPosterFav.setOnClickListener {
             onToggleFavorite(item, holder.bindingAdapterPosition)
         }
+    }
+
+    override fun onViewRecycled(holder: VH) {
+        holder.artJob?.cancel()
+        holder.artJob = null
+        super.onViewRecycled(holder)
     }
 
     override fun getItemCount(): Int = items.size

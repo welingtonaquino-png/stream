@@ -1,6 +1,22 @@
 package com.streamx.lite.ui
 
+import android.app.PictureInPictureParams
+import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Color
+import android.media.AudioManager
+import android.os.Build
+import android.util.Rational
+import android.view.GestureDetector
+import android.view.MotionEvent
+import androidx.media3.ui.CaptionStyleCompat
+import androidx.appcompat.app.AlertDialog
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlinx.coroutines.isActive
+import kotlin.math.abs
 import android.net.Uri
 import android.os.Bundle
 import android.view.KeyEvent
@@ -60,6 +76,7 @@ class PlayerActivity : AppCompatActivity() {
     private var reconnectJob: Job? = null
     private val numberBuffer = StringBuilder()
     private var numberInputJob: Job? = null
+    private var playerClockJob: Job? = null
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -114,6 +131,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.setControllerVisibilityListener(
             androidx.media3.ui.PlayerView.ControllerVisibilityListener { visibility ->
                 binding.topOverlay.visibility = visibility
+                updateCornerClockVisibility()
             }
         )
 
@@ -121,6 +139,10 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnProtocol.setOnClickListener { toggleLiveProtocol() }
         binding.btnDrawer.setOnClickListener { toggleChannelDrawer() }
         binding.btnRecall.setOnClickListener { recallPreviousChannel() }
+        binding.btnRecall.setOnLongClickListener {
+            showRecentChannelsInPlayer()
+            true
+        }
         binding.btnNextEpisode.setOnClickListener { playNextEpisode() }
 
         binding.btnAspect.setOnClickListener {
@@ -150,8 +172,200 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.rvQuickChannels.layoutManager = LinearLayoutManager(this)
 
+        applySubtitleStyle()
+        startPlayerClockIfEnabled()
+        if (!DeviceUtils.isTv(this)) {
+            setupMobileTouchGestures()
+        }
+
         if (isLive && currentStreamId.isNotBlank()) {
             loadShortEpg(currentStreamId)
+        }
+    }
+
+    private fun startPlayerClockIfEnabled() {
+        playerClockJob?.cancel()
+        if (!prefs.isPlayerClockEnabled()) {
+            binding.tvPlayerClock.visibility = View.GONE
+            return
+        }
+        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+        playerClockJob = lifecycleScope.launch {
+            while (isActive) {
+                binding.tvPlayerClock.text = fmt.format(Date())
+                updateCornerClockVisibility()
+                delay(15_000)
+            }
+        }
+    }
+
+    private fun updateCornerClockVisibility() {
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode
+        val show = prefs.isPlayerClockEnabled() && !inPip && binding.topOverlay.visibility != View.VISIBLE
+        binding.tvPlayerClock.visibility = if (show) View.VISIBLE else View.GONE
+    }
+
+    private fun showRecentChannelsInPlayer() {
+        lifecycleScope.launch {
+            val ids = prefs.getRecentLiveChannelIds()
+            val list = withContext(Dispatchers.IO) { db.getLiveStreamsByIds(ids) }
+            if (list.isEmpty()) {
+                Toast.makeText(this@PlayerActivity, "Nenhum canal recente.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val names = list.mapIndexed { i, c -> "${i + 1}. ${c.name}" }.toTypedArray()
+            AlertDialog.Builder(this@PlayerActivity)
+                .setTitle("Últimos Canais Assistidos")
+                .setItems(names) { _, which ->
+                    list.getOrNull(which)?.let { ch -> switchLiveChannel(ch) }
+                }
+                .setNegativeButton("Fechar", null)
+                .show()
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun applySubtitleStyle() {
+        val sv = binding.playerView.subtitleView ?: return
+        val textColor = if (prefs.getSubtitleColor() == 1) Color.YELLOW else Color.WHITE
+        val style = CaptionStyleCompat(
+            textColor,
+            Color.TRANSPARENT,
+            Color.TRANSPARENT,
+            CaptionStyleCompat.EDGE_TYPE_OUTLINE,
+            Color.BLACK,
+            null
+        )
+        sv.setStyle(style)
+        val fraction = when (prefs.getSubtitleSize()) {
+            0 -> 0.042f
+            2 -> 0.072f
+            else -> 0.056f
+        }
+        sv.setFractionalTextSize(fraction)
+    }
+
+    private fun showHudBadge(text: String) {
+        binding.tvNumberPad.text = text
+        binding.tvNumberPad.visibility = View.VISIBLE
+        numberInputJob?.cancel()
+        numberInputJob = lifecycleScope.launch {
+            delay(900)
+            if (numberBuffer.isEmpty()) {
+                binding.tvNumberPad.visibility = View.GONE
+            }
+        }
+    }
+
+    @OptIn(UnstableApi::class)
+    private fun setupMobileTouchGestures() {
+        val audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
+        var gestureMode = 0 // 0=none, 1=brightness, 2=volume
+        var startBrightness = 0.5f
+        var startVolume = 0
+        var maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+
+        val detector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+            override fun onDown(e: MotionEvent): Boolean {
+                gestureMode = 0
+                val curB = window.attributes.screenBrightness
+                startBrightness = if (curB < 0f) 0.5f else curB
+                maxVolume = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                startVolume = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                return true
+            }
+
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (binding.playerView.isControllerFullyVisible) {
+                    binding.playerView.hideController()
+                } else {
+                    binding.playerView.showController()
+                }
+                return true
+            }
+
+            override fun onDoubleTap(e: MotionEvent): Boolean {
+                if (streamType == StreamType.LIVE) return false
+                val w = binding.playerView.width.coerceAtLeast(1)
+                if (e.x < w / 2f) {
+                    seekBy(-10_000L)
+                } else {
+                    seekBy(10_000L)
+                }
+                return true
+            }
+
+            override fun onScroll(
+                e1: MotionEvent?,
+                e2: MotionEvent,
+                distanceX: Float,
+                distanceY: Float
+            ): Boolean {
+                val start = e1 ?: return false
+                val dx = e2.x - start.x
+                val dy = start.y - e2.y
+                if (gestureMode == 0) {
+                    if (abs(dy) > abs(dx) && abs(dy) > 24f) {
+                        val w = binding.playerView.width.coerceAtLeast(1)
+                        gestureMode = if (start.x < w / 2f) 1 else 2
+                    } else {
+                        return false
+                    }
+                }
+                val h = binding.playerView.height.coerceAtLeast(1).toFloat()
+                val deltaPct = dy / (h * 0.65f)
+                if (gestureMode == 1) {
+                    val nextB = (startBrightness + deltaPct).coerceIn(0.05f, 1.0f)
+                    val lp = window.attributes
+                    lp.screenBrightness = nextB
+                    window.attributes = lp
+                    showHudBadge("☀ ${(nextB * 100).toInt()}%")
+                } else if (gestureMode == 2) {
+                    val nextV = (startVolume + (deltaPct * maxVolume).toInt()).coerceIn(0, maxVolume)
+                    audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, nextV, 0)
+                    val pct = (nextV * 100) / maxVolume
+                    showHudBadge("🔊 $pct%")
+                }
+                return true
+            }
+        })
+
+        binding.playerView.setOnTouchListener { _, ev ->
+            if (binding.drawerPanel.visibility == View.VISIBLE) return@setOnTouchListener false
+            detector.onTouchEvent(ev)
+        }
+    }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+            !DeviceUtils.isTv(this) &&
+            player?.isPlaying == true
+        ) {
+            try {
+                val params = PictureInPictureParams.Builder()
+                    .setAspectRatio(Rational(16, 9))
+                    .build()
+                enterPictureInPictureMode(params)
+            } catch (_: Exception) {
+            }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(
+        isInPictureInPictureMode: Boolean,
+        newConfig: Configuration
+    ) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        if (isInPictureInPictureMode) {
+            binding.topOverlay.visibility = View.GONE
+            binding.drawerPanel.visibility = View.GONE
+            binding.tvPlayerClock.visibility = View.GONE
+            binding.playerView.useController = false
+        } else {
+            binding.playerView.useController = true
+            hideSystemBars()
+            updateCornerClockVisibility()
         }
     }
 
@@ -290,7 +504,8 @@ class PlayerActivity : AppCompatActivity() {
         val target = (p.currentPosition + deltaMs).coerceIn(0L, dur)
         p.seekTo(target)
         binding.playerView.showController()
-        val label = if (deltaMs > 0) "+15s" else "-15s"
+        val sec = (deltaMs / 1000L).toInt()
+        val label = if (sec > 0) "+${sec}s" else "${sec}s"
         binding.tvNumberPad.text = label
         binding.tvNumberPad.visibility = View.VISIBLE
         numberInputJob?.cancel()
@@ -568,6 +783,9 @@ class PlayerActivity : AppCompatActivity() {
         reconnectJob?.cancel()
         saveCurrentWatchPosition()
         super.onStop()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N && isInPictureInPictureMode) {
+            return
+        }
         releasePlayer()
     }
 
@@ -603,11 +821,7 @@ class PlayerActivity : AppCompatActivity() {
             app.getOrCreateLivePlayer()
         } else {
             app.releaseSharedPlayer()
-            val loadControl = DefaultLoadControl.Builder()
-                .setBufferDurationsMs(8_000, 20_000, 1_500, 3_000)
-                .setTargetBufferBytes(12 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
-                .build()
+            val loadControl = app.buildVodLoadControl()
             val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
                 .setUserAgent("StreamXLiteTV/2.8 (Android)")
             ExoPlayer.Builder(this, app.buildRenderersFactory())
