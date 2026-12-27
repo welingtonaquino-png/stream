@@ -39,6 +39,7 @@ class TvSearchDialog(
     private val activity: AppCompatActivity,
     private val db: IptvDatabase,
     private val prefs: PrefsManager,
+    private val artworkResolver: ArtworkFallbackResolver,
     private val hideBlocked: Boolean,
     private val initialQuery: String = "",
     private val initialTypeFilter: String? = null,
@@ -287,7 +288,7 @@ class TvSearchDialog(
         }
         rightPane.addView(tvStatusLabel)
 
-        resultsAdapter = SearchResultAdapter(surface, accentFill, accent, border) { picked ->
+        resultsAdapter = SearchResultAdapter(activity.lifecycleScope, artworkResolver, surface, accentFill, accent, border) { picked ->
             if (queryText.trim().length >= 2) {
                 prefs.addRecentSearch(queryText.trim())
             }
@@ -465,6 +466,8 @@ class TvSearchDialog(
     }
 
     private class SearchResultAdapter(
+        private val scope: kotlinx.coroutines.CoroutineScope,
+        private val artworkResolver: ArtworkFallbackResolver,
         private val surface: Int,
         private val accentFill: Int,
         private val accent: Int,
@@ -485,7 +488,9 @@ class TvSearchDialog(
             val ivLogo: ImageView,
             val tvTitle: TextView,
             val tvBadge: TextView
-        ) : RecyclerView.ViewHolder(row)
+        ) : RecyclerView.ViewHolder(row) {
+            var artJob: Job? = null
+        }
 
         override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
             val ctx = parent.context
@@ -499,18 +504,18 @@ class TvSearchDialog(
                 isClickable = true
                 setPadding(px(10), px(8), px(12), px(8))
                 layoutParams = RecyclerView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
-                    bottomMargin = px(6)
+                    bottomMargin = px(7)
                 }
             }
             val ivLogo = ImageView(ctx).apply {
-                layoutParams = LinearLayout.LayoutParams(px(44), px(44)).apply { marginEnd = px(12) }
+                layoutParams = LinearLayout.LayoutParams(px(50), px(74)).apply { marginEnd = px(12) }
                 scaleType = ImageView.ScaleType.CENTER_CROP
             }
             val tvTitle = TextView(ctx).apply {
                 setTextColor(Color.WHITE)
-                textSize = 14f
+                textSize = 14.5f
                 setTypeface(null, Typeface.BOLD)
-                maxLines = 1
+                maxLines = 2
                 ellipsize = TextUtils.TruncateAt.END
                 layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply { marginEnd = px(10) }
             }
@@ -527,11 +532,24 @@ class TvSearchDialog(
 
         override fun getItemCount(): Int = items.size
 
+        override fun onViewRecycled(holder: VH) {
+            holder.artJob?.cancel()
+            holder.artJob = null
+            super.onViewRecycled(holder)
+        }
+
         override fun onBindViewHolder(holder: VH, position: Int) {
             val item = items[position]
             val ctx = holder.row.context
             val dp = ctx.resources.displayMetrics.density
             fun px(v: Int) = (v * dp).toInt()
+
+            val isPoster = (item.type != StreamType.LIVE)
+            val lp = holder.ivLogo.layoutParams as LinearLayout.LayoutParams
+            lp.width = px(50)
+            lp.height = if (isPoster) px(74) else px(50)
+            holder.ivLogo.layoutParams = lp
+            holder.ivLogo.scaleType = if (isPoster) ImageView.ScaleType.CENTER_CROP else ImageView.ScaleType.FIT_CENTER
 
             holder.tvTitle.text = item.name
             val (badgeLabel, badgeColor) = when (item.type) {
@@ -543,16 +561,51 @@ class TvSearchDialog(
             holder.tvBadge.setTextColor(Color.WHITE)
             holder.tvBadge.background = ThemeUtils.makePillDrawable(ctx, badgeColor, Color.TRANSPARENT, 6f)
 
-            val mono = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = (item.type != StreamType.LIVE))
+            holder.artJob?.cancel()
+            val mono = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = isPoster)
+            val targetW = if (isPoster) 150 else 100
+            val targetH = if (isPoster) 222 else 100
+
+            fun triggerArtFallback() {
+                val cached = artworkResolver.getCachedFallback(item)
+                if (!cached.isNullOrBlank()) {
+                    if (position in items.indices) items[position] = items[position].copy(iconUrl = cached)
+                    holder.ivLogo.load(cached) {
+                        size(targetW, targetH)
+                        crossfade(false)
+                        placeholder(mono)
+                        error(mono)
+                    }
+                    return
+                }
+                holder.artJob?.cancel()
+                holder.artJob = scope.launch {
+                    delay(120L)
+                    if (holder.bindingAdapterPosition != position) return@launch
+                    val fallback = artworkResolver.resolveFallback(item)
+                    if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
+                        if (position in items.indices) items[position] = items[position].copy(iconUrl = fallback)
+                        holder.ivLogo.load(fallback) {
+                            size(targetW, targetH)
+                            crossfade(false)
+                            placeholder(mono)
+                            error(mono)
+                        }
+                    }
+                }
+            }
+
             if (item.iconUrl.isNotBlank()) {
                 holder.ivLogo.load(item.iconUrl) {
-                    size(88, 88)
+                    size(targetW, targetH)
                     crossfade(false)
                     placeholder(mono)
                     error(mono)
+                    listener(onError = { _, _ -> triggerArtFallback() })
                 }
             } else {
                 holder.ivLogo.setImageDrawable(mono)
+                triggerArtFallback()
             }
 
             val rowNormal = ThemeUtils.makePillDrawable(ctx, surface, border, 10f)

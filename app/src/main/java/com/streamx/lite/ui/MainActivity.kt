@@ -779,6 +779,7 @@ class MainActivity : AppCompatActivity() {
             activity = this,
             db = db,
             prefs = prefs,
+            artworkResolver = artworkResolver,
             hideBlocked = shouldHideBlocked(),
             initialQuery = binding.etSearch.text?.toString().orEmpty(),
             initialTypeFilter = initialScope
