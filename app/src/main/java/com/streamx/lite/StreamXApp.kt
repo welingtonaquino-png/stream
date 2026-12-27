@@ -14,19 +14,11 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.Renderer
-import androidx.media3.exoplayer.audio.AudioCapabilities
-import androidx.media3.exoplayer.audio.AudioRendererEventListener
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.DefaultExtractorsFactory
-import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -101,77 +93,24 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
     @OptIn(UnstableApi::class)
     fun buildRenderersFactory(): DefaultRenderersFactory {
-        // Bypass broken/silent TV Box hardware decoders ONLY for surround codecs so FFmpeg decodes them to clean PCM,
-        // while keeping native Android MediaCodecAudioRenderer for AAC/MP3 Live TV & movies (zero AUDIO_TRACK_INIT_FAILED).
-        val surroundMimes = setOf(
-            "audio/ac3",
-            "audio/eac3",
-            "audio/eac3-joc",
-            "audio/vnd.dts",
-            "audio/vnd.dts.hd",
-            "audio/vnd.dts.uhd",
-            "audio/true-hd"
-        )
-        val preferSwVideo = PrefsManager(this).isSoftwareVideoDecoder()
-        val smartSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            val lower = mimeType.lowercase()
-            if (lower in surroundMimes) {
-                emptyList()
-            } else {
+        // Clean stock Media3 DefaultRenderersFactory (zero custom AudioSink/AudioCapabilities overrides)
+        // with EXTENSION_RENDERER_MODE_ON so FFmpeg automatically handles AC-3/EAC3/DTS/MP2 without breaking Live TV.
+        val factory = DefaultRenderersFactory(this)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setEnableDecoderFallback(true)
+        if (PrefsManager(this).isSoftwareVideoDecoder()) {
+            val swSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
                 val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
-                if (preferSwVideo && lower.startsWith("video/")) {
+                if (mimeType.startsWith("video/", ignoreCase = true)) {
                     val sw = all.filter { it.softwareOnly || it.name.startsWith("c2.android.", true) || it.name.startsWith("OMX.google.", true) }
                     if (sw.isNotEmpty()) sw + all.filterNot { it in sw } else all
                 } else {
                     all
                 }
             }
+            factory.setMediaCodecSelector(swSelector)
         }
-
-        return object : DefaultRenderersFactory(this) {
-            override fun buildAudioSink(
-                context: Context,
-                enableFloatOutput: Boolean,
-                enableAudioTrackPlaybackParams: Boolean
-            ): AudioSink {
-                // Force PCM-only AudioCapabilities (disables broken HDMI AC3/EAC3 passthrough) without custom AudioProcessors
-                return DefaultAudioSink.Builder(context)
-                    .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                    .setEnableFloatOutput(false)
-                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
-                    .build()
-            }
-
-            override fun buildAudioRenderers(
-                context: Context,
-                extensionRendererMode: Int,
-                mediaCodecSelector: MediaCodecSelector,
-                enableDecoderFallback: Boolean,
-                audioSink: AudioSink,
-                eventHandler: Handler,
-                eventListener: AudioRendererEventListener,
-                out: ArrayList<Renderer>
-            ) {
-                // 1) Native MediaCodecAudioRenderer FIRST for AAC/MP3 Live TV & VOD
-                super.buildAudioRenderers(
-                    context,
-                    EXTENSION_RENDERER_MODE_OFF,
-                    mediaCodecSelector,
-                    enableDecoderFallback,
-                    audioSink,
-                    eventHandler,
-                    eventListener,
-                    out
-                )
-                // 2) FFmpeg software audio renderer SECOND for AC-3, E-AC-3, DTS, TrueHD, MP2, FLAC, Opus, Vorbis
-                try {
-                    out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-                } catch (_: Throwable) {
-                }
-            }
-        }
-            .setMediaCodecSelector(smartSelector)
-            .setEnableDecoderFallback(true)
+        return factory
     }
 
     fun buildAudioAttributes(): AudioAttributes {
@@ -208,13 +147,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .setAllowCrossProtocolRedirects(true)
             .setConnectTimeoutMs(15_000)
             .setReadTimeoutMs(15_000)
-        val extractorsFactory = DefaultExtractorsFactory()
-            .setTsExtractorFlags(
-                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
-                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
-            )
-            .setTsExtractorTimestampSearchBytes(2000 * 188)
-        return DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+        return DefaultMediaSourceFactory(dsFactory)
     }
 
     @OptIn(UnstableApi::class)
@@ -227,7 +160,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
         return ExoPlayer.Builder(this, buildRenderersFactory())
             .setLoadControl(loadControl)
             .setMediaSourceFactory(buildMediaSourceFactory())
-            .setAudioAttributes(buildAudioAttributes(), true)
+            .setAudioAttributes(buildAudioAttributes(), false)
             .build()
             .also {
                 applyTrackPreferences(it)

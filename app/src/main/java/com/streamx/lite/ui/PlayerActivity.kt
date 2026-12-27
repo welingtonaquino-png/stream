@@ -639,7 +639,7 @@ class PlayerActivity : AppCompatActivity() {
         if (streamType != StreamType.LIVE) return
         cancelLiveStallWatchdog()
         stallWatchdogJob = lifecycleScope.launch {
-            delay(7000)
+            delay(12000)
             if (player !== exo) return@launch
             if (exo.playbackState != Player.STATE_READY || !exo.isPlaying) {
                 val app = application as StreamXApp
@@ -888,7 +888,7 @@ class PlayerActivity : AppCompatActivity() {
             ExoPlayer.Builder(this, app.buildRenderersFactory())
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(app.buildMediaSourceFactory())
-                .setAudioAttributes(app.buildAudioAttributes(), true)
+                .setAudioAttributes(app.buildAudioAttributes(), false)
                 .build()
                 .also { app.applyTrackPreferences(it) }
         }
@@ -1078,6 +1078,16 @@ class PlayerActivity : AppCompatActivity() {
             }
             val audioTag = listOf(codec, ch).filter { it.isNotBlank() }.joinToString(" ")
             if (audioTag.isNotBlank()) parts.add(audioTag)
+        }
+        val stateTag = when (exo.playbackState) {
+            Player.STATE_BUFFERING -> "BUF"
+            Player.STATE_ENDED -> "END"
+            Player.STATE_IDLE -> "IDLE"
+            else -> ""
+        }
+        if (stateTag.isNotEmpty()) parts.add(stateTag)
+        if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
+            parts.add("SUP:${exo.playbackSuppressionReason}")
         }
         val sleepMin = (application as StreamXApp).getSleepRemainingMinutes()
         if (sleepMin > 0) parts.add("⏱ ${sleepMin}m")
