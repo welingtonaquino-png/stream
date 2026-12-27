@@ -49,7 +49,6 @@ import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityPlayerBinding
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
-import com.streamx.lite.util.DeviceUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
