@@ -438,7 +438,7 @@ class PlayerActivity : AppCompatActivity() {
                     event.keyCode == KeyEvent.KEYCODE_GUIDE ||
                     event.keyCode == KeyEvent.KEYCODE_BOOKMARK ||
                     event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
-                    event.keyCode == KeyEvent.KEYCODE_TV_CONTEXT_MENU
+                    event.keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
                 )
             ) {
                 toggleChannelDrawer()

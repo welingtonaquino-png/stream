@@ -1869,7 +1869,7 @@ class MainActivity : AppCompatActivity() {
         KeyEvent.KEYCODE_GUIDE,
         KeyEvent.KEYCODE_BOOKMARK,
         KeyEvent.KEYCODE_TV_CONTENTS_MENU,
-        KeyEvent.KEYCODE_TV_CONTEXT_MENU -> true
+        KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU -> true
         else -> false
     }
 
