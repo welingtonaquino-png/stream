@@ -128,9 +128,6 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvPlayerTitle.text = title
         binding.tvLiveBadge.visibility = if (isLive) View.VISIBLE else View.GONE
         binding.btnDrawer.visibility = if (isLive) View.VISIBLE else View.GONE
-        binding.btnRecall.visibility = if (isLive) View.VISIBLE else View.GONE
-        binding.btnMultiView.visibility = if (isLive) View.VISIBLE else View.GONE
-        binding.btnProtocol.visibility = if (isLive) View.VISIBLE else View.GONE
         binding.btnFavPlayer.visibility = if (currentStreamId.isNotBlank()) View.VISIBLE else View.GONE
         refreshFavoriteButton()
         updateNextEpisodeButton()
@@ -140,13 +137,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnFavPlayer.setOnClickListener { toggleCurrentFavorite() }
-        binding.btnProtocol.setOnClickListener { toggleLiveProtocol() }
         binding.btnDrawer.setOnClickListener { toggleChannelDrawer() }
-        binding.btnRecall.setOnClickListener { recallPreviousChannel() }
-        binding.btnRecall.setOnLongClickListener {
-            showRecentChannelsInPlayer()
-            true
-        }
         binding.btnNextEpisode.setOnClickListener { playNextEpisode() }
         binding.btnNextEpNow.setOnClickListener {
             cancelNextEpisodeCountdown(dismissed = true)
@@ -156,24 +147,12 @@ class PlayerActivity : AppCompatActivity() {
             cancelNextEpisodeCountdown(dismissed = true)
         }
 
-        binding.btnAspect.setOnClickListener {
-            resizeIdx = (resizeIdx + 1) % 3
-            vlcPlayer?.videoScale = when (resizeIdx) {
-                1 -> VlcMediaPlayer.ScaleType.SURFACE_FILL
-                2 -> VlcMediaPlayer.ScaleType.SURFACE_16_9
-                else -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-            }
-            showOverlayTemporarily()
-        }
-
         binding.btnTracks.setOnClickListener { showAudioTracksDialog() }
         binding.btnSubtitles.setOnClickListener { showSubtitleTracksDialog() }
-        binding.btnExternal.setOnClickListener { openExternalPlayer(activeUrl()) }
-        binding.btnMultiView.setOnClickListener { openMultiViewPicker() }
         binding.btnSecondSwapAudio.setOnClickListener { toggleMultiViewAudio() }
         binding.btnSecondClose.setOnClickListener { closeMultiView() }
-        binding.btnStreamInfo.setOnClickListener { toggleStreamInfoOverlay() }
         binding.btnLockScreen.setOnClickListener { setTouchLocked(true) }
+        binding.btnMoreOptions.setOnClickListener { showMoreOptionsDialog() }
         binding.btnUnlockOverlay.setOnClickListener { setTouchLocked(false) }
         binding.btnSpeed.setOnClickListener {
             speedIdx = (speedIdx + 1) % speedSteps.size
@@ -523,13 +502,10 @@ class PlayerActivity : AppCompatActivity() {
         if (binding.topOverlay.visibility != View.VISIBLE && binding.vodBottomBar.visibility != View.VISIBLE) return false
         val focused = currentFocus ?: return false
         return focused.id == binding.btnFavPlayer.id ||
-            focused.id == binding.btnProtocol.id ||
             focused.id == binding.btnDrawer.id ||
-            focused.id == binding.btnRecall.id ||
             focused.id == binding.btnTracks.id ||
             focused.id == binding.btnSubtitles.id ||
-            focused.id == binding.btnAspect.id ||
-            focused.id == binding.btnExternal.id ||
+            focused.id == binding.btnMoreOptions.id ||
             focused.id == binding.btnNextEpisode.id ||
             focused.id == binding.btnPlayPause.id ||
             focused.id == binding.btnRew10.id ||
@@ -537,8 +513,6 @@ class PlayerActivity : AppCompatActivity() {
             focused.id == binding.seekVod.id ||
             focused.id == binding.btnNextEpNow.id ||
             focused.id == binding.btnNextEpCancel.id ||
-            focused.id == binding.btnMultiView.id ||
-            focused.id == binding.btnStreamInfo.id ||
             focused.id == binding.btnLockScreen.id ||
             focused.id == binding.btnSpeed.id ||
             focused.id == binding.btnSecondSwapAudio.id ||
@@ -793,7 +767,70 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun updateProtocolButton() {
-        binding.btnProtocol.text = if (isCurrentlyUsingHls()) "HLS" else "TS"
+        // Protocol indicator shown inside Mais opções menu
+    }
+
+    private fun cycleAspectRatio() {
+        resizeIdx = (resizeIdx + 1) % 3
+        val label = when (resizeIdx) {
+            1 -> {
+                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_FILL
+                "Preencher tela"
+            }
+            2 -> {
+                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_16_9
+                "16:9 fixo"
+            }
+            else -> {
+                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                "Ajuste automático"
+            }
+        }
+        showHudBadge("Tela: $label")
+        showOverlayTemporarily()
+    }
+
+    private fun showMoreOptionsDialog() {
+        val isLive = streamType == StreamType.LIVE
+        val aspectLabel = when (resizeIdx) {
+            1 -> "Preencher"
+            2 -> "16:9"
+            else -> "Automático"
+        }
+        val items = mutableListOf<String>()
+        val actions = mutableListOf<() -> Unit>()
+
+        if (isLive) {
+            val proto = if (isCurrentlyUsingHls()) "HLS" else "TS"
+            items.add("Protocolo de transmissão (Atual: $proto)")
+            actions.add { toggleLiveProtocol() }
+
+            items.add("Tela Dividida (Multi-Tela 2x)")
+            actions.add { openMultiViewPicker() }
+
+            items.add("Voltar ao Canal Anterior (Tecla 0)")
+            actions.add { recallPreviousChannel() }
+
+            items.add("Histórico de Canais Recentes")
+            actions.add { showRecentChannelsInPlayer() }
+        }
+
+        items.add("Formato de Tela (Atual: $aspectLabel)")
+        actions.add { cycleAspectRatio() }
+
+        items.add("Info Técnica do Stream (Resolução / FPS / Codec)")
+        actions.add { toggleStreamInfoOverlay() }
+
+        items.add("Abrir em Player Externo")
+        actions.add { openExternalPlayer(activeUrl()) }
+
+        AlertDialog.Builder(this)
+            .setTitle("Mais opções do player")
+            .setItems(items.toTypedArray()) { _, which ->
+                actions.getOrNull(which)?.invoke()
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
     }
 
     private fun toggleLiveProtocol() {

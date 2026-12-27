@@ -8,7 +8,9 @@ import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
+import coil.load
 import com.streamx.lite.StreamXApp
+import com.streamx.lite.data.ArtworkFallbackResolver
 import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.data.XtreamRepository
@@ -39,6 +41,7 @@ class SeriesActivity : AppCompatActivity() {
         binding = ActivitySeriesBinding.inflate(layoutInflater)
         setContentView(binding.root)
         binding.root.setBackgroundColor(ThemeUtils.bgColor(this))
+        binding.tvSeriesTitle.setTextColor(ThemeUtils.accentColor(this))
 
         val creds = PrefsManager(this).getCredentials() ?: run {
             finish()
@@ -47,8 +50,43 @@ class SeriesActivity : AppCompatActivity() {
         db = IptvDatabase(this)
         seriesId = intent.getStringExtra("series_id").orEmpty()
         val seriesName = intent.getStringExtra("series_name").orEmpty()
+        val seriesCover = intent.getStringExtra("series_cover").orEmpty()
 
         binding.tvSeriesTitle.text = seriesName
+        binding.tvSeriesMeta.text = "Carregando episódios..."
+
+        val app = application as StreamXApp
+        val artworkResolver = ArtworkFallbackResolver(app.okHttpClient, db)
+        val monogram = ArtworkFallbackResolver.createMonogramDrawable(seriesName, isPoster = true)
+
+        fun resolveSeriesHeroCover() {
+            lifecycleScope.launch {
+                val found = artworkResolver.resolveCoverByName(seriesName, StreamType.SERIES)
+                if (!found.isNullOrBlank()) {
+                    binding.ivSeriesPoster.load(found) {
+                        size(220, 330)
+                        placeholder(monogram)
+                        error(monogram)
+                    }
+                    if (seriesId.isNotBlank()) {
+                        withContext(Dispatchers.IO) { db.updateStreamIcon(seriesId, StreamType.SERIES, found) }
+                    }
+                }
+            }
+        }
+
+        if (seriesCover.isNotBlank()) {
+            binding.ivSeriesPoster.load(seriesCover) {
+                size(220, 330)
+                placeholder(monogram)
+                error(monogram)
+                listener(onError = { _, _ -> resolveSeriesHeroCover() })
+            }
+        } else {
+            binding.ivSeriesPoster.setImageDrawable(monogram)
+            resolveSeriesHeroCover()
+        }
+
         binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
 
@@ -73,16 +111,17 @@ class SeriesActivity : AppCompatActivity() {
         }
         binding.rvEpisodes.adapter = epAdapter
 
-        val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
+        val repo = XtreamRepository(app.okHttpClient, db)
         lifecycleScope.launch {
             watchedIds = withContext(Dispatchers.IO) { db.getWatchedEpisodeIds(seriesId) }
             val res = repo.getSeriesDetails(creds, seriesId)
             binding.progressSeries.visibility = View.GONE
 
             res.onSuccess { details ->
-                binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione a temporada e o episódio:" }
+                binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione a temporada e o episódio abaixo." }
                 allEpisodes = details.episodes
                 val seasons = allEpisodes.map { it.season }.distinct().sorted()
+                binding.tvSeriesMeta.text = "${seasons.size} temporada(s) • ${allEpisodes.size} episódio(s)"
                 val nextUnwatched = allEpisodes.firstOrNull { !watchedIds.contains(it.id) }
                 val targetSeason = nextUnwatched?.season ?: seasons.firstOrNull()
 

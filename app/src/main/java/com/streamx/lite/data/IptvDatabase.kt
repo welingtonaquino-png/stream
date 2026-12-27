@@ -387,6 +387,27 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    fun getWatchProgressMap(): Map<String, Int> {
+        val out = HashMap<String, Int>()
+        val db = readableDatabase
+        db.rawQuery(
+            "SELECT stream_id, type, position_ms, duration_ms FROM watch_history WHERE duration_ms > 0 AND position_ms > 0",
+            null
+        ).use { c ->
+            while (c.moveToNext()) {
+                val id = c.getString(0)
+                val type = c.getString(1)
+                val pos = c.getLong(2)
+                val dur = c.getLong(3)
+                if (dur > 0L) {
+                    val pct = ((pos * 100L) / dur).toInt().coerceIn(1, 99)
+                    out["$type:$id"] = pct
+                }
+            }
+        }
+        return out
+    }
+
     fun getContinueWatchingStreams(limit: Int = 30): List<StreamItem> {
         val out = ArrayList<StreamItem>()
         val db = readableDatabase

@@ -57,10 +57,24 @@ object ThemeUtils {
         else -> Color.parseColor("#0D1629")
     }
 
-    fun applyMainTheme(root: View, header: View?, sidebar: View?) {
+    fun accentColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
+        THEME_AMOLED -> Color.parseColor("#38BDF8")
+        THEME_CINEMA -> Color.parseColor("#EF4444")
+        else -> Color.parseColor("#00A8FF")
+    }
+
+    fun applyMainTheme(
+        root: View,
+        header: View?,
+        sidebar: View?,
+        topBar: View? = null,
+        bottomNav: View? = null
+    ) {
         val ctx = root.context
         root.setBackgroundColor(bgColor(ctx))
         header?.setBackgroundColor(headerColor(ctx))
         sidebar?.setBackgroundColor(sidebarColor(ctx))
+        topBar?.setBackgroundColor(headerColor(ctx))
+        bottomNav?.setBackgroundColor(headerColor(ctx))
     }
 }

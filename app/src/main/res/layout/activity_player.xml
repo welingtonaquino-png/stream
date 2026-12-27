@@ -113,21 +113,6 @@
                 android:textSize="14sp" />
 
             <Button
-                android:id="@+id/btnProtocol"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_osd_button"
-                android:focusable="true"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="TS"
-                android:textAllCaps="false"
-                android:textColor="@color/sky_cyan"
-                android:textSize="12sp" />
-
-            <Button
                 android:id="@+id/btnDrawer"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
@@ -140,36 +125,6 @@
                 android:text="@string/channels_drawer"
                 android:textAllCaps="false"
                 android:textColor="@color/sky_cyan"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnMultiView"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_osd_button"
-                android:focusable="true"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="2x"
-                android:textAllCaps="false"
-                android:textColor="@color/sky_cyan"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnRecall"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_osd_button"
-                android:focusable="true"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="@string/recall_channel"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
                 android:textSize="12sp" />
 
             <Button
@@ -219,36 +174,6 @@
                 android:textSize="12sp" />
 
             <Button
-                android:id="@+id/btnAspect"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_osd_button"
-                android:focusable="true"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="@string/aspect_ratio"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
-
-            <Button
-                android:id="@+id/btnStreamInfo"
-                android:layout_width="wrap_content"
-                android:layout_height="34dp"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_osd_button"
-                android:focusable="true"
-                android:minWidth="0dp"
-                android:minHeight="0dp"
-                android:paddingHorizontal="10dp"
-                android:text="Info"
-                android:textAllCaps="false"
-                android:textColor="@color/text_primary"
-                android:textSize="12sp" />
-
-            <Button
                 android:id="@+id/btnLockScreen"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
@@ -264,7 +189,7 @@
                 android:textSize="12sp" />
 
             <Button
-                android:id="@+id/btnExternal"
+                android:id="@+id/btnMoreOptions"
                 android:layout_width="wrap_content"
                 android:layout_height="34dp"
                 android:layout_marginStart="6dp"
@@ -273,7 +198,7 @@
                 android:minWidth="0dp"
                 android:minHeight="0dp"
                 android:paddingHorizontal="10dp"
-                android:text="@string/open_external"
+                android:text="⚙ Mais"
                 android:textAllCaps="false"
                 android:textColor="@color/sky_cyan"
                 android:textSize="12sp" />

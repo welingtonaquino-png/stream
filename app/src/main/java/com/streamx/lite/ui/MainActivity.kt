@@ -131,7 +131,7 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        ThemeUtils.applyMainTheme(binding.root, binding.previewPanel, binding.categoriesPanel)
+        applyCurrentThemeVisuals()
         binding.tvVersion.text = "v${BuildConfig.VERSION_NAME}"
 
         setupLists()
@@ -409,6 +409,13 @@ class MainActivity : AppCompatActivity() {
         binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
         binding.btnMobileCategory.visibility = if (!hideCats && compactMobile) View.VISIBLE else View.GONE
         binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
+        binding.mobileBottomNav.visibility = if (compactMobile) View.VISIBLE else View.GONE
+        val topTabVis = if (compactMobile) View.GONE else View.VISIBLE
+        binding.tabLive.visibility = topTabVis
+        binding.tabVod.visibility = topTabVis
+        binding.tabSeries.visibility = topTabVis
+        binding.tabFavorites.visibility = topTabVis
+        binding.tabContinue.visibility = topTabVis
         val showSort = !favoritesMode && !continueMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
         binding.btnSort.visibility = if (showSort) View.VISIBLE else View.GONE
         binding.btnRecentChannels.visibility = if (!favoritesMode && !continueMode && currentType == StreamType.LIVE) View.VISIBLE else View.GONE
@@ -430,6 +437,42 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun applyCurrentThemeVisuals() {
+        ThemeUtils.applyMainTheme(
+            root = binding.root,
+            header = binding.previewPanel,
+            sidebar = binding.categoriesPanel,
+            topBar = binding.topHeaderBar,
+            bottomNav = binding.mobileBottomNav
+        )
+        val accent = ThemeUtils.accentColor(this)
+        binding.tvBrandName.setTextColor(accent)
+        refreshTabAccentColors()
+    }
+
+    private fun refreshTabAccentColors() {
+        val accent = ThemeUtils.accentColor(this)
+        val muted = androidx.core.content.ContextCompat.getColor(this, R.color.text_secondary)
+        val primary = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary)
+        val navPairs = listOf(
+            binding.navLive to binding.tabLive.isSelected,
+            binding.navVod to binding.tabVod.isSelected,
+            binding.navSeries to binding.tabSeries.isSelected,
+            binding.navFavorites to binding.tabFavorites.isSelected,
+            binding.navContinue to binding.tabContinue.isSelected
+        )
+        for ((navView, active) in navPairs) {
+            navView.isSelected = active
+            navView.setTextColor(if (active) accent else muted)
+        }
+        val topTabs = listOf(
+            binding.tabLive, binding.tabVod, binding.tabSeries, binding.tabFavorites, binding.tabContinue
+        )
+        for (tab in topTabs) {
+            tab.setTextColor(if (tab.isSelected) accent else primary)
+        }
+    }
+
     private fun setupTabs() {
         fun updateTabUi() {
             binding.tabLive.isSelected = !favoritesMode && !continueMode && currentType == StreamType.LIVE
@@ -439,41 +482,55 @@ class MainActivity : AppCompatActivity() {
             binding.tabContinue.isSelected = continueMode
             binding.categoriesPanel.visibility = if (favoritesMode || continueMode) View.GONE else View.VISIBLE
             applyModeLayout()
+            refreshTabAccentColors()
         }
 
-        binding.tabLive.setOnClickListener {
+        val selectLive = {
             favoritesMode = false
             continueMode = false
             currentType = StreamType.LIVE
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
-        binding.tabVod.setOnClickListener {
+        val selectVod = {
             favoritesMode = false
             continueMode = false
             currentType = StreamType.VOD
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
-        binding.tabSeries.setOnClickListener {
+        val selectSeries = {
             favoritesMode = false
             continueMode = false
             currentType = StreamType.SERIES
             updateTabUi()
             loadCategoriesAndResetStreams()
         }
-        binding.tabFavorites.setOnClickListener {
+        val selectFavs = {
             favoritesMode = true
             continueMode = false
             updateTabUi()
             resetAndLoadStreams()
         }
-        binding.tabContinue.setOnClickListener {
+        val selectContinue = {
             favoritesMode = false
             continueMode = true
             updateTabUi()
             resetAndLoadStreams()
         }
+
+        binding.tabLive.setOnClickListener { selectLive() }
+        binding.tabVod.setOnClickListener { selectVod() }
+        binding.tabSeries.setOnClickListener { selectSeries() }
+        binding.tabFavorites.setOnClickListener { selectFavs() }
+        binding.tabContinue.setOnClickListener { selectContinue() }
+
+        binding.navLive.setOnClickListener { selectLive() }
+        binding.navVod.setOnClickListener { selectVod() }
+        binding.navSeries.setOnClickListener { selectSeries() }
+        binding.navFavorites.setOnClickListener { selectFavs() }
+        binding.navContinue.setOnClickListener { selectContinue() }
+
         updateTabUi()
     }
 
@@ -740,7 +797,7 @@ class MainActivity : AppCompatActivity() {
                     15 -> {
                         val nextTheme = (prefs.getAppTheme() + 1) % 3
                         prefs.setAppTheme(nextTheme)
-                        ThemeUtils.applyMainTheme(binding.root, binding.previewPanel, binding.categoriesPanel)
+                        applyCurrentThemeVisuals()
                         Toast.makeText(this, "Tema: ${ThemeUtils.themeName(nextTheme)}", Toast.LENGTH_SHORT).show()
                     }
                     16 -> {
@@ -1360,6 +1417,8 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             if (isPosterGridMode()) {
+                val progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
+                posterGridAdapter.setWatchProgress(progressMap)
                 posterGridAdapter.replaceAll(page)
             } else {
                 channelGuideAdapter.replaceAll(page)
@@ -1398,6 +1457,7 @@ class MainActivity : AppCompatActivity() {
             val i = Intent(this, SeriesActivity::class.java).apply {
                 putExtra("series_id", item.streamId)
                 putExtra("series_name", item.name)
+                putExtra("series_cover", item.iconUrl)
             }
             startActivity(i)
         } else if (item.type == StreamType.VOD) {

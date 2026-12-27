@@ -8,6 +8,7 @@
 
     <!-- TOP HEADER BAR (Scrollable on narrow phones, full-width on TV Box) -->
     <HorizontalScrollView
+        android:id="@+id/topHeaderBar"
         android:layout_width="match_parent"
         android:layout_height="54dp"
         android:background="@color/header_bg"
@@ -21,7 +22,17 @@
         android:orientation="horizontal"
         android:paddingHorizontal="12dp">
 
+        <ImageView
+            android:id="@+id/ivHeaderLogo"
+            android:layout_width="28dp"
+            android:layout_height="28dp"
+            android:layout_marginEnd="6dp"
+            android:contentDescription="@null"
+            android:scaleType="centerCrop"
+            android:src="@mipmap/ic_launcher" />
+
         <TextView
+            android:id="@+id/tvBrandName"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:text="Welington"
@@ -513,5 +524,83 @@ ou 2x para Tela Cheia"
                     android:textSize="18sp" />
             </LinearLayout>
         </LinearLayout>
+    </LinearLayout>
+
+    <!-- MOBILE BOTTOM NAVIGATION BAR (Compact Phones Only) -->
+    <LinearLayout
+        android:id="@+id/mobileBottomNav"
+        android:layout_width="match_parent"
+        android:layout_height="56dp"
+        android:background="@color/header_bg"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:paddingHorizontal="4dp"
+        android:paddingVertical="4dp"
+        android:visibility="gone">
+
+        <TextView
+            android:id="@+id/navLive"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_bottom_nav_item"
+            android:gravity="center"
+            android:text="📺
+Ao Vivo"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navVod"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_bottom_nav_item"
+            android:gravity="center"
+            android:text="🎬
+Filmes"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navSeries"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_bottom_nav_item"
+            android:gravity="center"
+            android:text="🎞
+Séries"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navFavorites"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_bottom_nav_item"
+            android:gravity="center"
+            android:text="★
+Favs"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
+
+        <TextView
+            android:id="@+id/navContinue"
+            android:layout_width="0dp"
+            android:layout_height="match_parent"
+            android:layout_weight="1"
+            android:background="@drawable/bg_bottom_nav_item"
+            android:gravity="center"
+            android:text="▶
+Continuar"
+            android:textColor="@color/text_secondary"
+            android:textSize="10sp"
+            android:textStyle="bold" />
     </LinearLayout>
 </LinearLayout>

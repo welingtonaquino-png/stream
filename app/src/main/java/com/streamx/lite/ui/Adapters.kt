@@ -105,14 +105,15 @@ class QuickChannelAdapter(
         holder.binding.tvQuickNum.text = String.format("%03d", position + 1)
         holder.binding.tvQuickName.text = item.name
 
+        val quickMonogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivQuickLogo.load(item.iconUrl) {
                 size(64, 64)
-                placeholder(R.drawable.ic_placeholder_tv)
-                error(R.drawable.ic_placeholder_tv)
+                placeholder(quickMonogram)
+                error(quickMonogram)
             }
         } else {
-            holder.binding.ivQuickLogo.setImageResource(R.drawable.ic_placeholder_tv)
+            holder.binding.ivQuickLogo.setImageDrawable(quickMonogram)
         }
 
         val cached = repo.getCachedEpg(item.streamId)
@@ -240,6 +241,8 @@ class ChannelGuideAdapter(
         holder.binding.tvName.text = item.name
         holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
 
+        val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
+
         fun triggerLogoFallback() {
             holder.logoJob?.cancel()
             holder.logoJob = scope.launch {
@@ -248,8 +251,8 @@ class ChannelGuideAdapter(
                     items[position] = items[position].copy(iconUrl = fallback)
                     holder.binding.ivLogo.load(fallback) {
                         size(96, 96)
-                        placeholder(R.drawable.ic_placeholder_tv)
-                        error(R.drawable.ic_placeholder_tv)
+                        placeholder(monogram)
+                        error(monogram)
                     }
                 }
             }
@@ -258,12 +261,12 @@ class ChannelGuideAdapter(
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivLogo.load(item.iconUrl) {
                 size(96, 96)
-                placeholder(R.drawable.ic_placeholder_tv)
-                error(R.drawable.ic_placeholder_tv)
+                placeholder(monogram)
+                error(monogram)
                 listener(onError = { _, _ -> triggerLogoFallback() })
             }
         } else {
-            holder.binding.ivLogo.setImageResource(R.drawable.ic_placeholder_tv)
+            holder.binding.ivLogo.setImageDrawable(monogram)
             triggerLogoFallback()
         }
 
@@ -347,6 +350,11 @@ class PosterGridAdapter(
 ) : RecyclerView.Adapter<PosterGridAdapter.VH>() {
 
     private val items = ArrayList<StreamItem>()
+    private var watchProgress: Map<String, Int> = emptyMap()
+
+    fun setWatchProgress(progressMap: Map<String, Int>) {
+        watchProgress = progressMap
+    }
 
     fun replaceAll(newItems: List<StreamItem>) {
         items.clear()
@@ -383,6 +391,15 @@ class PosterGridAdapter(
             else item.containerExtension.uppercase().ifBlank { "HD" }
         holder.binding.btnPosterFav.text = if (item.isFavorite) "★" else "☆"
 
+        val pct = watchProgress["${item.type}:${item.streamId}"] ?: 0
+        if (pct in 1..99) {
+            holder.binding.progressPosterWatch.visibility = View.VISIBLE
+            holder.binding.progressPosterWatch.progress = pct
+        } else {
+            holder.binding.progressPosterWatch.visibility = View.GONE
+        }
+
+        val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = true)
         holder.artJob?.cancel()
 
         fun triggerPosterFallback() {
@@ -392,9 +409,9 @@ class PosterGridAdapter(
                 if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
                     items[position] = items[position].copy(iconUrl = fallback)
                     holder.binding.ivPoster.load(fallback) {
-                        size(180, 270)
-                        placeholder(R.drawable.ic_placeholder_tv)
-                        error(R.drawable.ic_placeholder_tv)
+                        size(220, 330)
+                        placeholder(monogram)
+                        error(monogram)
                     }
                 }
             }
@@ -402,14 +419,23 @@ class PosterGridAdapter(
 
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivPoster.load(item.iconUrl) {
-                size(180, 270)
-                placeholder(R.drawable.ic_placeholder_tv)
-                error(R.drawable.ic_placeholder_tv)
+                size(220, 330)
+                placeholder(monogram)
+                error(monogram)
                 listener(onError = { _, _ -> triggerPosterFallback() })
             }
         } else {
-            holder.binding.ivPoster.setImageResource(R.drawable.ic_placeholder_tv)
+            holder.binding.ivPoster.setImageDrawable(monogram)
             triggerPosterFallback()
+        }
+
+        holder.binding.root.scaleX = 1f
+        holder.binding.root.scaleY = 1f
+        holder.binding.root.elevation = 0f
+        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            val target = if (hasFocus) 1.05f else 1f
+            v.animate().scaleX(target).scaleY(target).setDuration(120).start()
+            v.elevation = if (hasFocus) 10f else 0f
         }
 
         holder.binding.root.setOnClickListener { onClick(item) }
