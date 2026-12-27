@@ -432,6 +432,19 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
+            if (streamType == StreamType.LIVE && (
+                    event.keyCode == KeyEvent.KEYCODE_MENU ||
+                    event.keyCode == KeyEvent.KEYCODE_SETTINGS ||
+                    event.keyCode == KeyEvent.KEYCODE_GUIDE ||
+                    event.keyCode == KeyEvent.KEYCODE_BOOKMARK ||
+                    event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
+                    event.keyCode == KeyEvent.KEYCODE_TV_CONTEXT_MENU
+                )
+            ) {
+                toggleChannelDrawer()
+                return true
+            }
+
             if (streamType == StreamType.LIVE && !drawerOpen) {
                 val digit = keyCodeToDigit(event.keyCode)
                 if (digit != null) {

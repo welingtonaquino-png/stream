@@ -2,9 +2,10 @@
 
 Player IPTV nativo (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibVLC 3.6.5 + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v4.6.0)
+## Principais Recursos (v4.8.1)
 
 ### Interface, Navegação & Desempenho
+- **Visual TV por Assinatura (SKY / Claro TV+):** tela cheia instantânea (0 ms, sem tela preta) com **faixa inferior translúcida estilo SKY** (número do canal, logo, programa atual, barra de progresso, *A seguir* e relógio), **Mini-Guia lateral transparente** sobre o vídeo (tecla **◀** com troca rápida de categorias) e aba **GUIA TV** com grade de programação horizontal, linha de status *AGORA* e barra de atalhos do controle no rodapé.
 - **Layout 3 Zonas na TV Box:** categorias à esquerda, guia de canais com EPG ao vivo no centro e painel de pré-visualização com Mini-Player à direita.
 - **Modo Mobile com Barra Inferior:** detecta celulares automaticamente, libera orientação retrato/paisagem, exibe barra de navegação inferior para o polegar (**Ao Vivo**, **Filmes**, **Séries**, **Favoritos**, **Continuar**), seletor compacto de categorias e grade adaptativa.
 - **Scroll Fluido 60fps & Foco D-Pad Travado:** selos em cache sem alocação por frame, busca de EPG/logos/preview com debounce inteligente ao rolar rápido, páginas de 100 itens com pré-carregamento antecipado e bloqueio de foco D-Pad para que a seta para baixo nunca volte ao início da lista.

@@ -12,6 +12,7 @@ import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
+import coil.load
 import android.net.Uri
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
@@ -71,6 +72,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var categoryAdapter: CategoryAdapter
     private lateinit var channelGuideAdapter: ChannelGuideAdapter
     private lateinit var posterGridAdapter: PosterGridAdapter
+    private lateinit var timelineEpgAdapter: TimelineEpgAdapter
 
     private var miniLibVlc: LibVLC? = null
     private var miniPlayer: VlcMediaPlayer? = null
@@ -81,6 +83,8 @@ class MainActivity : AppCompatActivity() {
     private var currentType = StreamType.LIVE
     private var favoritesMode = false
     private var continueMode = false
+    private var guideMode = false
+    private var sideGuideCatIndex = 0
     private var selectedCategoryId = "ALL"
     private var selectedCategoryName = "Todos"
     private var currentCategories: List<CategoryItem> = emptyList()
@@ -148,7 +152,11 @@ class MainActivity : AppCompatActivity() {
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
                 if (isInstantFullscreen) {
-                    exitInstantLiveFullscreen()
+                    if (binding.miniSideGuide.visibility == View.VISIBLE) {
+                        closeMiniSideGuide()
+                    } else {
+                        exitInstantLiveFullscreen()
+                    }
                     return
                 }
                 val now = System.currentTimeMillis()
@@ -269,7 +277,10 @@ class MainActivity : AppCompatActivity() {
         val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         clockJob = lifecycleScope.launch {
             while (isActive) {
-                binding.tvClock.text = fmt.format(Date())
+                val nowStr = fmt.format(Date())
+                binding.tvClock.text = nowStr
+                binding.tvFsClock.text = nowStr
+                binding.tvTimelineNowPill.text = "● $nowStr AGORA"
                 delay(15_000)
             }
         }
@@ -370,6 +381,45 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
+
+        timelineEpgAdapter = TimelineEpgAdapter(
+            scope = lifecycleScope,
+            repo = repo,
+            artworkResolver = artworkResolver,
+            creds = creds,
+            onFocusChannel = { item, epg ->
+                focusedChannel = item
+                focusUpdateJob?.cancel()
+                focusUpdateJob = lifecycleScope.launch {
+                    delay(140L)
+                    if (focusedChannel?.streamId == item.streamId) {
+                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId))
+                    }
+                }
+            },
+            onClickChannel = { item, epg ->
+                focusedChannel = item
+                if (DeviceUtils.isCompactMobile(this)) {
+                    openFullPlayer(item)
+                } else if (previewChannel?.streamId == item.streamId && miniPlayer != null) {
+                    enterInstantLiveFullscreen()
+                } else if (previewChannel?.streamId == item.streamId) {
+                    openFullPlayer(item)
+                } else {
+                    previewChannel = item
+                    channelGuideAdapter.setActiveStream(item.streamId)
+                    timelineEpgAdapter.setActiveStream(item.streamId)
+                    updatePreviewPanelInfo(item, epg)
+                    playInMiniPlayer(item)
+                }
+            },
+            onLongClickEpg = { item -> showFullDayEpgDialog(item) }
+        )
+
+        binding.rvMiniSideGuide.layoutManager = createTvLinearLayoutManager(triggerPaging = false)
+        binding.rvMiniSideGuide.setHasFixedSize(true)
+        binding.rvMiniSideGuide.setItemViewCacheSize(20)
+        binding.rvMiniSideGuide.itemAnimator = null
 
         posterGridAdapter = PosterGridAdapter(
             scope = lifecycleScope,
@@ -485,19 +535,28 @@ class MainActivity : AppCompatActivity() {
     private fun applyModeLayout() {
         val gridMode = isPosterGridMode()
         val compactMobile = DeviceUtils.isCompactMobile(this)
-        val hideCats = favoritesMode || continueMode
+        val hideCats = favoritesMode || continueMode || guideMode
 
         binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
-        binding.btnMobileCategory.visibility = if (!hideCats && compactMobile) View.VISIBLE else View.GONE
+        binding.btnMobileCategory.visibility = if (!favoritesMode && !continueMode && compactMobile) View.VISIBLE else View.GONE
         binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
+        binding.timelineHeaderRow.visibility = if (guideMode && !compactMobile) View.VISIBLE else View.GONE
+        binding.tvFooterHints.visibility = if (compactMobile || isInstantFullscreen) View.GONE else View.VISIBLE
+        binding.tvFooterHints.text = when {
+            guideMode -> "OK: Assistir / Tela Cheia   •   ▲▼: Canais   •   Segurar OK: Lembrete 🔔   •   ⚙ Config"
+            gridMode -> "OK: Detalhes / Assistir   •   ▲▼◀▶: Navegar   •   ★: Favoritar   •   ⚙ Config"
+            else -> "OK: Prévia / Tela Cheia   •   ▲▼: Canais   •   ◀: Categorias   •   Segurar OK: Fixar Categoria"
+        }
+
         binding.mobileBottomNav.visibility = if (compactMobile) View.VISIBLE else View.GONE
         val topTabVis = if (compactMobile) View.GONE else View.VISIBLE
         binding.tabLive.visibility = topTabVis
+        binding.tabGuide.visibility = topTabVis
         binding.tabVod.visibility = topTabVis
         binding.tabSeries.visibility = topTabVis
         binding.tabFavorites.visibility = topTabVis
         binding.tabContinue.visibility = topTabVis
-        val showSort = !favoritesMode && !continueMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
+        val showSort = !favoritesMode && !continueMode && !guideMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
         binding.btnSort.visibility = if (showSort) View.VISIBLE else View.GONE
         binding.btnRecentChannels.visibility = if (!favoritesMode && !continueMode && currentType == StreamType.LIVE) View.VISIBLE else View.GONE
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
@@ -511,6 +570,10 @@ class MainActivity : AppCompatActivity() {
             }
             binding.rvStreams.layoutManager = createTvGridLayoutManager(spans)
             binding.rvStreams.adapter = posterGridAdapter
+        } else if (guideMode) {
+            if (compactMobile) releaseMiniPlayer()
+            binding.rvStreams.layoutManager = createTvLinearLayoutManager(triggerPaging = true)
+            binding.rvStreams.adapter = timelineEpgAdapter
         } else {
             if (compactMobile) releaseMiniPlayer()
             binding.rvStreams.layoutManager = createTvLinearLayoutManager(triggerPaging = true)
@@ -547,7 +610,7 @@ class MainActivity : AppCompatActivity() {
             navView.setTextColor(if (active) accent else muted)
         }
         val topTabs = listOf(
-            binding.tabLive, binding.tabVod, binding.tabSeries, binding.tabFavorites, binding.tabContinue
+            binding.tabLive, binding.tabGuide, binding.tabVod, binding.tabSeries, binding.tabFavorites, binding.tabContinue
         )
         for (tab in topTabs) {
             tab.setTextColor(if (tab.isSelected) android.graphics.Color.WHITE else primary)
@@ -556,12 +619,12 @@ class MainActivity : AppCompatActivity() {
 
     private fun setupTabs() {
         fun updateTabUi() {
-            binding.tabLive.isSelected = !favoritesMode && !continueMode && currentType == StreamType.LIVE
-            binding.tabVod.isSelected = !favoritesMode && !continueMode && currentType == StreamType.VOD
-            binding.tabSeries.isSelected = !favoritesMode && !continueMode && currentType == StreamType.SERIES
+            binding.tabLive.isSelected = !favoritesMode && !continueMode && !guideMode && currentType == StreamType.LIVE
+            binding.tabGuide.isSelected = guideMode
+            binding.tabVod.isSelected = !favoritesMode && !continueMode && !guideMode && currentType == StreamType.VOD
+            binding.tabSeries.isSelected = !favoritesMode && !continueMode && !guideMode && currentType == StreamType.SERIES
             binding.tabFavorites.isSelected = favoritesMode
             binding.tabContinue.isSelected = continueMode
-            binding.categoriesPanel.visibility = if (favoritesMode || continueMode) View.GONE else View.VISIBLE
             applyModeLayout()
             refreshTabAccentColors()
         }
@@ -569,6 +632,15 @@ class MainActivity : AppCompatActivity() {
         val selectLive = {
             favoritesMode = false
             continueMode = false
+            guideMode = false
+            currentType = StreamType.LIVE
+            updateTabUi()
+            loadCategoriesAndResetStreams()
+        }
+        val selectGuide = {
+            favoritesMode = false
+            continueMode = false
+            guideMode = true
             currentType = StreamType.LIVE
             updateTabUi()
             loadCategoriesAndResetStreams()
@@ -576,6 +648,7 @@ class MainActivity : AppCompatActivity() {
         val selectVod = {
             favoritesMode = false
             continueMode = false
+            guideMode = false
             currentType = StreamType.VOD
             updateTabUi()
             loadCategoriesAndResetStreams()
@@ -583,6 +656,7 @@ class MainActivity : AppCompatActivity() {
         val selectSeries = {
             favoritesMode = false
             continueMode = false
+            guideMode = false
             currentType = StreamType.SERIES
             updateTabUi()
             loadCategoriesAndResetStreams()
@@ -590,17 +664,20 @@ class MainActivity : AppCompatActivity() {
         val selectFavs = {
             favoritesMode = true
             continueMode = false
+            guideMode = false
             updateTabUi()
             resetAndLoadStreams()
         }
         val selectContinue = {
             favoritesMode = false
             continueMode = true
+            guideMode = false
             updateTabUi()
             resetAndLoadStreams()
         }
 
         binding.tabLive.setOnClickListener { selectLive() }
+        binding.tabGuide.setOnClickListener { selectGuide() }
         binding.tabVod.setOnClickListener { selectVod() }
         binding.tabSeries.setOnClickListener { selectSeries() }
         binding.tabFavorites.setOnClickListener { selectFavs() }
@@ -702,6 +779,8 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.btnFsExit.setOnClickListener { exitInstantLiveFullscreen() }
+        binding.btnSideCatPrev.setOnClickListener { cycleSideGuideCategory(-1) }
+        binding.btnSideCatNext.setOnClickListener { cycleSideGuideCategory(+1) }
         binding.btnFsAdvanced.setOnClickListener {
             val ch = previewChannel ?: return@setOnClickListener
             exitInstantLiveFullscreen(keepPlaying = true)
@@ -1454,6 +1533,8 @@ class MainActivity : AppCompatActivity() {
                 val progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
                 posterGridAdapter.setWatchProgress(progressMap)
                 posterGridAdapter.replaceAll(page)
+            } else if (guideMode) {
+                timelineEpgAdapter.replaceAll(page)
             } else {
                 channelGuideAdapter.replaceAll(page)
             }
@@ -1475,6 +1556,8 @@ class MainActivity : AppCompatActivity() {
             } else {
                 if (isPosterGridMode()) {
                     posterGridAdapter.append(page)
+                } else if (guideMode) {
+                    timelineEpgAdapter.append(page)
                 } else {
                     channelGuideAdapter.append(page)
                 }
@@ -1549,6 +1632,7 @@ class MainActivity : AppCompatActivity() {
         binding.streamsContainer.visibility = View.GONE
         binding.previewInfoContainer.visibility = View.GONE
         binding.mobileBottomNav.visibility = View.GONE
+        binding.tvFooterHints.visibility = View.GONE
         binding.btnMobileCategory.visibility = View.GONE
 
         binding.previewPanel.layoutParams = binding.previewPanel.layoutParams.apply {
@@ -1588,6 +1672,7 @@ class MainActivity : AppCompatActivity() {
         isInstantFullscreen = false
         fsOsdHideJob?.cancel()
         fsZapJob?.cancel()
+        closeMiniSideGuide()
         binding.miniFullscreenOsd.visibility = View.GONE
 
         @Suppress("DEPRECATION")
@@ -1633,10 +1718,103 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun updateFsOsdInfo(ch: StreamItem, epg: EpgNowNext?) {
+        val pos = channelGuideAdapter.findPositionByStreamId(ch.streamId)
+        binding.tvFsChannelNum.text = if (pos >= 0) String.format("%03d", pos + 1) else "TV"
         binding.tvFsChannelName.text = ch.name
-        val now = epg?.now
-        binding.tvFsEpgNow.text = if (now != null) "${now.title} (${now.startLabel} - ${now.endLabel})" else "Programação ao vivo"
         binding.btnFsFav.text = if (ch.isFavorite) "★" else "☆"
+        binding.tvFsClock.text = binding.tvClock.text
+
+        val mono = ArtworkFallbackResolver.createMonogramDrawable(ch.name, isPoster = false)
+        if (ch.iconUrl.isNotBlank()) {
+            binding.ivFsChannelLogo.load(ch.iconUrl) {
+                size(96, 96)
+                crossfade(false)
+                placeholder(mono)
+                error(mono)
+            }
+        } else {
+            binding.ivFsChannelLogo.setImageDrawable(mono)
+        }
+
+        val now = epg?.now
+        if (now != null) {
+            binding.tvFsEpgNow.text = now.title
+            binding.tvFsEpgStart.text = now.startLabel
+            binding.tvFsEpgEnd.text = now.endLabel
+            binding.progressFsEpg.progress = now.progressPercent()
+            binding.progressFsEpg.visibility = View.VISIBLE
+        } else {
+            binding.tvFsEpgNow.text = "Programação ao vivo"
+            binding.tvFsEpgStart.text = ""
+            binding.tvFsEpgEnd.text = ""
+            binding.progressFsEpg.progress = 0
+            binding.progressFsEpg.visibility = View.GONE
+        }
+        val next = epg?.next
+        binding.tvFsEpgNext.text = if (next != null) "A seguir: ${next.title} • ${next.startLabel}" else ""
+    }
+
+    private fun openMiniSideGuide() {
+        val liveCats = currentCategories.filter { it.type == StreamType.LIVE || it.id == "ALL" }
+        val activeCatIdx = liveCats.indexOfFirst { it.id == selectedCategoryId }.coerceAtLeast(0)
+        sideGuideCatIndex = activeCatIdx
+        binding.miniSideGuide.visibility = View.VISIBLE
+        loadMiniSideGuideCategory(liveCats.getOrNull(sideGuideCatIndex)?.id ?: "ALL", liveCats.getOrNull(sideGuideCatIndex)?.name ?: "Todos os Canais")
+    }
+
+    private fun closeMiniSideGuide() {
+        (binding.rvMiniSideGuide.adapter as? QuickChannelAdapter)?.cancelPendingLoads()
+        binding.miniSideGuide.visibility = View.GONE
+    }
+
+    private fun cycleSideGuideCategory(delta: Int) {
+        val liveCats = currentCategories.filter { it.type == StreamType.LIVE || it.id == "ALL" }
+        if (liveCats.isEmpty()) return
+        sideGuideCatIndex = (sideGuideCatIndex + delta + liveCats.size) % liveCats.size
+        val cat = liveCats[sideGuideCatIndex]
+        loadMiniSideGuideCategory(cat.id, cat.name)
+    }
+
+    private fun loadMiniSideGuideCategory(catId: String, catName: String) {
+        binding.tvSideGuideCat.text = catName.uppercase()
+        lifecycleScope.launch {
+            val list = withContext(Dispatchers.IO) {
+                db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0)
+            }
+            val activeId = previewChannel?.streamId.orEmpty()
+            binding.rvMiniSideGuide.adapter = QuickChannelAdapter(
+                scope = lifecycleScope,
+                repo = repo,
+                creds = creds,
+                items = list,
+                activeId = activeId,
+                onPick = { picked ->
+                    previewChannel = picked
+                    focusedChannel = picked
+                    channelGuideAdapter.setActiveStream(picked.streamId)
+                    timelineEpgAdapter.setActiveStream(picked.streamId)
+                    updatePreviewPanelInfo(picked, repo.getCachedEpg(picked.streamId))
+                    updateFsOsdInfo(picked, repo.getCachedEpg(picked.streamId))
+                    playInMiniPlayer(picked)
+                    closeMiniSideGuide()
+                    showFsOsdTemporarily()
+                },
+                onLongClickFav = { picked ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        val nowFav = db.toggleFavorite(picked.streamId, picked.type)
+                        withContext(Dispatchers.Main) {
+                            Toast.makeText(this@MainActivity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            )
+            val idx = list.indexOfFirst { it.streamId == activeId }.coerceAtLeast(0)
+            val lm = binding.rvMiniSideGuide.layoutManager as? LinearLayoutManager
+            lm?.scrollToPositionWithOffset(idx, 100)
+            binding.rvMiniSideGuide.post {
+                binding.rvMiniSideGuide.findViewHolderForAdapterPosition(idx)?.itemView?.requestFocus()
+            }
+        }
     }
 
     private fun showFsOsdTemporarily() {
@@ -1685,8 +1863,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun isMenuToggleKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_MENU,
+        KeyEvent.KEYCODE_SETTINGS,
+        KeyEvent.KEYCODE_GUIDE,
+        KeyEvent.KEYCODE_BOOKMARK,
+        KeyEvent.KEYCODE_TV_CONTENTS_MENU,
+        KeyEvent.KEYCODE_TV_CONTEXT_MENU -> true
+        else -> false
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (isInstantFullscreen && event.action == KeyEvent.ACTION_DOWN) {
+            if (isMenuToggleKey(event.keyCode)) {
+                if (binding.miniSideGuide.visibility == View.VISIBLE) {
+                    closeMiniSideGuide()
+                } else {
+                    hideFsOsd()
+                    openMiniSideGuide()
+                }
+                return true
+            }
+
+            if (binding.miniSideGuide.visibility == View.VISIBLE) {
+                when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_RIGHT -> {
+                        if (currentFocus?.id != binding.btnSideCatPrev.id && currentFocus?.id != binding.btnSideCatNext.id) {
+                            cycleSideGuideCategory(+1)
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_LEFT -> {
+                        if (currentFocus?.id != binding.btnSideCatPrev.id && currentFocus?.id != binding.btnSideCatNext.id) {
+                            cycleSideGuideCategory(-1)
+                            return true
+                        }
+                    }
+                }
+                return super.dispatchKeyEvent(event)
+            }
+
             val osdBtnFocused = currentFocus?.id == binding.btnFsFav.id ||
                 currentFocus?.id == binding.btnFsAdvanced.id ||
                 currentFocus?.id == binding.btnFsExit.id
@@ -1718,7 +1934,8 @@ class MainActivity : AppCompatActivity() {
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
                     if (!osdBtnFocused) {
-                        exitInstantLiveFullscreen()
+                        hideFsOsd()
+                        openMiniSideGuide()
                         return true
                     }
                 }
@@ -1730,14 +1947,6 @@ class MainActivity : AppCompatActivity() {
                             showFsOsdTemporarily()
                             binding.btnFsAdvanced.requestFocus()
                         }
-                        return true
-                    }
-                }
-                KeyEvent.KEYCODE_MENU -> {
-                    val ch = previewChannel
-                    if (ch != null) {
-                        exitInstantLiveFullscreen(keepPlaying = true)
-                        openFullPlayer(ch)
                         return true
                     }
                 }
