@@ -40,9 +40,18 @@ class XtreamRepository(
         private const val EPG_TTL_MS = 10 * 60 * 1000L
     }
 
-    fun getCachedEpg(streamId: String): EpgNowNext? {
-        val entry = epgCache.get(streamId) ?: return null
-        return if (System.currentTimeMillis() - entry.fetchedAtMs < EPG_TTL_MS) entry else null
+    fun getCachedEpg(streamId: String, channelName: String = ""): EpgNowNext? {
+        val now = System.currentTimeMillis()
+        val entry = epgCache.get(streamId)?.takeIf { now - it.fetchedAtMs < EPG_TTL_MS }
+        if (entry?.now != null) return entry
+        if (channelName.isNotBlank()) {
+            val fam = XmltvEpgFallback.getNetworkFamilyKey(channelName)
+            if (fam != null) {
+                familyEpgCache[fam]?.takeIf { it.now != null && (now - it.fetchedAtMs < EPG_TTL_MS) }?.let { return it }
+            }
+            XmltvEpgFallback.getNowNext(channelName)?.takeIf { it.now != null }?.let { return it }
+        }
+        return entry
     }
 
     suspend fun authenticate(creds: Credentials): Result<String> = withContext(Dispatchers.IO) {
@@ -264,14 +273,19 @@ class XtreamRepository(
 
     fun clearEpgCache() {
         epgCache.evictAll()
+        familyEpgCache.clear()
+        familyFullDayCache.clear()
     }
 
     suspend fun getShortEpgNowNext(creds: Credentials, streamId: String, channelName: String = ""): EpgNowNext =
         withContext(Dispatchers.IO) {
-            getCachedEpg(streamId)?.let { return@withContext it }
+            val preResolvedName = channelName.ifBlank {
+                db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
+            }
+            getCachedEpg(streamId, preResolvedName)?.let { return@withContext it }
 
             epgSemaphore.withPermit {
-                getCachedEpg(streamId)?.let { return@withPermit it }
+                getCachedEpg(streamId, preResolvedName)?.let { return@withPermit it }
                 var result = if (creds.isM3u) {
                     EpgNowNext(null, null)
                 } else {

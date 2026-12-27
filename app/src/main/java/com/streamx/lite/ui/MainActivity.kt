@@ -1905,6 +1905,8 @@ class MainActivity : AppCompatActivity() {
             startActivity(i)
         } else if (item.type == StreamType.VOD) {
             showVodDetailsDialog(item)
+        } else if (item.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this)) {
+            openLiveChannelFullscreen(item)
         } else {
             openFullPlayer(item)
         }
@@ -2188,7 +2190,7 @@ class MainActivity : AppCompatActivity() {
             },
             OptEntry("📺", "Multi-Tela 2x", "Abrir no Player Avançado com dois canais") {
                 exitInstantLiveFullscreen(keepPlaying = true)
-                openFullPlayer(ch)
+                openFullPlayer(ch, forceAdvancedPlayer = true)
             }
         )
 
@@ -2802,7 +2804,11 @@ class MainActivity : AppCompatActivity() {
         return super.dispatchKeyEvent(event)
     }
 
-    private fun openFullPlayer(item: StreamItem) {
+    private fun openFullPlayer(item: StreamItem, forceAdvancedPlayer: Boolean = false) {
+        if (item.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this) && !forceAdvancedPlayer) {
+            openLiveChannelFullscreen(item)
+            return
+        }
         val mp = miniPlayer
         val vlc = miniLibVlc
         val doingHandoff = item.type == StreamType.LIVE && previewChannel?.streamId == item.streamId && mp != null && vlc != null

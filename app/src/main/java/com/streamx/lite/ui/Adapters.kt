@@ -191,15 +191,35 @@ class QuickChannelAdapter(
             for (pos in first..last) {
                 if (gen != bindGeneration || scrollingFast) return@launch
                 val item = itemList.getOrNull(pos) ?: continue
-                if (repo.getCachedEpg(item.streamId) != null) continue
+                val fastCached = repo.getCachedEpg(item.streamId, item.name)
+                if (fastCached?.now != null) {
+                    val vh = rv.findViewHolderForAdapterPosition(pos) as? VH
+                    if (vh != null && vh.bindingAdapterPosition == pos) {
+                        bindEpg(vh.binding, fastCached)
+                    }
+                    continue
+                }
                 val epg = epgLimiter.withPermit {
                     if (gen != bindGeneration || scrollingFast) return@withPermit null
-                    repo.getShortEpgNowNext(creds, item.streamId)
+                    repo.getShortEpgNowNext(creds, item.streamId, item.name)
                 } ?: continue
                 if (gen != bindGeneration || scrollingFast) return@launch
                 val vh = rv.findViewHolderForAdapterPosition(pos) as? VH
                 if (vh != null && vh.bindingAdapterPosition == pos) {
                     bindEpg(vh.binding, epg)
+                }
+                if (epg.now != null) {
+                    for (otherPos in first..last) {
+                        if (otherPos == pos) continue
+                        val otherItem = itemList.getOrNull(otherPos) ?: continue
+                        val otherCached = repo.getCachedEpg(otherItem.streamId, otherItem.name)
+                        if (otherCached?.now != null) {
+                            val ovh = rv.findViewHolderForAdapterPosition(otherPos) as? VH
+                            if (ovh != null && ovh.bindingAdapterPosition == otherPos) {
+                                bindEpg(ovh.binding, otherCached)
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -235,8 +255,8 @@ class QuickChannelAdapter(
             holder.binding.ivQuickLogo.setImageDrawable(quickMonogram)
         }
 
-        val cached = repo.getCachedEpg(item.streamId)
-        if (cached != null) {
+        val cached = repo.getCachedEpg(item.streamId, item.name)
+        if (cached?.now != null) {
             bindEpg(holder.binding, cached)
         } else {
             holder.binding.tvQuickEpg.text = "Ao vivo"
@@ -390,7 +410,7 @@ class ChannelGuideAdapter(
         }
 
         if (item.type == StreamType.LIVE) {
-            val cached = repo.getCachedEpg(item.streamId)
+            val cached = repo.getCachedEpg(item.streamId, item.name)
             if (cached != null) {
                 bindEpg(holder.binding, cached)
             } else {
@@ -402,7 +422,7 @@ class ChannelGuideAdapter(
                 holder.epgJob = scope.launch {
                     delay(200L)
                     if (holder.bindingAdapterPosition != position) return@launch
-                    val epg = repo.getShortEpgNowNext(creds, item.streamId)
+                    val epg = repo.getShortEpgNowNext(creds, item.streamId, item.name)
                     if (holder.bindingAdapterPosition == position) {
                         bindEpg(holder.binding, epg)
                         if (holder.binding.root.hasFocus() || item.streamId == activeStreamId) {
@@ -420,11 +440,11 @@ class ChannelGuideAdapter(
 
         holder.binding.root.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
-                onFocusChannel(item, repo.getCachedEpg(item.streamId))
+                onFocusChannel(item, repo.getCachedEpg(item.streamId, item.name))
             }
         }
         holder.binding.root.setOnClickListener {
-            onClickChannel(item, repo.getCachedEpg(item.streamId))
+            onClickChannel(item, repo.getCachedEpg(item.streamId, item.name))
         }
         holder.binding.btnFavorite.setOnClickListener {
             onToggleFavorite(item, holder.bindingAdapterPosition)
