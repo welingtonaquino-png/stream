@@ -8,7 +8,7 @@
     <!-- CINEMATIC SERIES HERO HEADER (Netflix / Max Style) -->
     <FrameLayout
         android:layout_width="match_parent"
-        android:layout_height="wrap_content">
+        android:layout_height="172dp">
 
         <ImageView
             android:id="@+id/ivSeriesBackdrop"
@@ -25,7 +25,7 @@
 
         <LinearLayout
             android:layout_width="match_parent"
-            android:layout_height="wrap_content"
+            android:layout_height="match_parent"
             android:gravity="center_vertical"
             android:orientation="horizontal"
             android:paddingHorizontal="18dp"
@@ -34,8 +34,8 @@
 
             <ImageView
                 android:id="@+id/ivSeriesPoster"
-                android:layout_width="90dp"
-                android:layout_height="132dp"
+                android:layout_width="84dp"
+                android:layout_height="124dp"
                 android:layout_marginEnd="16dp"
                 android:background="@drawable/bg_logo_badge"
                 android:contentDescription="@null"
@@ -75,7 +75,7 @@
                     android:layout_height="wrap_content"
                     android:layout_marginTop="6dp"
                     android:ellipsize="end"
-                    android:maxLines="3"
+                    android:maxLines="2"
                     android:textColor="#D0D5DD"
                     android:textSize="12sp" />
 

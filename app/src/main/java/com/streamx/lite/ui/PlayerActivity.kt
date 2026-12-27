@@ -549,17 +549,23 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
 
-            if (streamType == StreamType.LIVE && (
-                    event.keyCode == KeyEvent.KEYCODE_MENU ||
-                    event.keyCode == KeyEvent.KEYCODE_SETTINGS ||
-                    event.keyCode == KeyEvent.KEYCODE_GUIDE ||
-                    event.keyCode == KeyEvent.KEYCODE_BOOKMARK ||
-                    event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
-                    event.keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
-                )
-            ) {
-                toggleChannelDrawer()
-                return true
+            val isMenuKey =
+                event.keyCode == KeyEvent.KEYCODE_MENU ||
+                event.keyCode == KeyEvent.KEYCODE_SETTINGS ||
+                event.keyCode == KeyEvent.KEYCODE_GUIDE ||
+                event.keyCode == KeyEvent.KEYCODE_BOOKMARK ||
+                event.keyCode == KeyEvent.KEYCODE_TV_CONTENTS_MENU ||
+                event.keyCode == KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU
+
+            if (isMenuKey) {
+                if (streamType == StreamType.LIVE) {
+                    toggleChannelDrawer()
+                    return true
+                }
+                if (streamType == StreamType.SERIES && epIds.isNotEmpty()) {
+                    toggleEpisodesDrawer()
+                    return true
+                }
             }
 
             if (streamType == StreamType.LIVE && !drawerOpen) {
