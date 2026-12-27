@@ -290,16 +290,25 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             $limitClause
         """.trimIndent()
 
+        val preferredItems = HashMap<String, StreamItem>()
+        if (filterAffiliates) {
+            for ((fam, keptId) in preferredAffiliates) {
+                getStreamById(keptId, StreamType.LIVE)?.let { preferredItems[fam] = it }
+            }
+        }
+        val emittedFamilies = HashSet<String>()
+
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             var skipped = 0
             while (c.moveToNext()) {
                 val sid = c.getString(0)
                 val name = c.getString(1)
+                var itemToAdd: StreamItem? = null
                 if (filterAffiliates) {
                     val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
-                    if (fam != null) {
-                        val keptId = preferredAffiliates[fam]
-                        if (keptId != null && keptId != sid) continue
+                    if (fam != null && preferredItems.containsKey(fam)) {
+                        if (!emittedFamilies.add(fam)) continue
+                        itemToAdd = preferredItems[fam]
                     }
                     if (skipped < offset) {
                         skipped++
@@ -307,7 +316,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                     }
                 }
                 list.add(
-                    StreamItem(
+                    itemToAdd ?: StreamItem(
                         streamId = sid,
                         name = name,
                         type = c.getString(2),
