@@ -337,6 +337,7 @@
 
         <!-- ZONE 2: EPG Channel Guide (Live) OR Poster Grid (VOD/Series) -->
         <FrameLayout
+            android:id="@+id/streamsContainer"
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
@@ -392,7 +393,111 @@
 ou 2x para Tela Cheia"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
+
+                <!-- Instant In-Place Fullscreen Top OSD (Zero-Reload Live TV) -->
+                <LinearLayout
+                    android:id="@+id/miniFullscreenOsd"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top"
+                    android:background="#CC070C17"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingHorizontal="18dp"
+                    android:paddingVertical="12dp"
+                    android:visibility="gone">
+
+                    <TextView
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginEnd="10dp"
+                        android:background="@drawable/bg_live_badge"
+                        android:paddingHorizontal="7dp"
+                        android:paddingVertical="2dp"
+                        android:text="AO VIVO"
+                        android:textColor="#FFFFFF"
+                        android:textSize="11sp"
+                        android:textStyle="bold" />
+
+                    <LinearLayout
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:orientation="vertical">
+
+                        <TextView
+                            android:id="@+id/tvFsChannelName"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/text_primary"
+                            android:textSize="17sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:id="@+id/tvFsEpgNow"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:ellipsize="end"
+                            android:maxLines="1"
+                            android:textColor="@color/sky_cyan"
+                            android:textSize="12sp" />
+                    </LinearLayout>
+
+                    <Button
+                        android:id="@+id/btnFsFav"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="8dp"
+                        android:background="@drawable/bg_osd_button"
+                        android:focusable="true"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="☆"
+                        android:textAllCaps="false"
+                        android:textColor="#FBBF24"
+                        android:textSize="14sp" />
+
+                    <Button
+                        android:id="@+id/btnFsAdvanced"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_osd_button"
+                        android:focusable="true"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="⚙ Opções"
+                        android:textAllCaps="false"
+                        android:textColor="@color/sky_cyan"
+                        android:textSize="12sp" />
+
+                    <Button
+                        android:id="@+id/btnFsExit"
+                        android:layout_width="wrap_content"
+                        android:layout_height="34dp"
+                        android:layout_marginStart="6dp"
+                        android:background="@drawable/bg_osd_button"
+                        android:focusable="true"
+                        android:minWidth="0dp"
+                        android:minHeight="0dp"
+                        android:paddingHorizontal="10dp"
+                        android:text="↙ Guia"
+                        android:textAllCaps="false"
+                        android:textColor="@color/text_primary"
+                        android:textSize="12sp" />
+                </LinearLayout>
             </FrameLayout>
+
+            <LinearLayout
+                android:id="@+id/previewInfoContainer"
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1"
+                android:orientation="vertical">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -522,6 +627,7 @@ ou 2x para Tela Cheia"
                     android:text="☆"
                     android:textColor="@color/star_gold"
                     android:textSize="18sp" />
+            </LinearLayout>
             </LinearLayout>
         </LinearLayout>
     </LinearLayout>

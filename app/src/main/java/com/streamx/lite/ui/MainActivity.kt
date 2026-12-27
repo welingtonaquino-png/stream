@@ -8,6 +8,7 @@ import android.os.Bundle
 import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
+import android.view.KeyEvent
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
@@ -107,6 +108,9 @@ class MainActivity : AppCompatActivity() {
 
     private var searchJob: Job? = null
     private var focusUpdateJob: Job? = null
+    private var isInstantFullscreen: Boolean = false
+    private var fsOsdHideJob: Job? = null
+    private var fsZapJob: Job? = null
     private var clockJob: Job? = null
 
     override fun attachBaseContext(newBase: Context) {
@@ -143,6 +147,10 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (isInstantFullscreen) {
+                    exitInstantLiveFullscreen()
+                    return
+                }
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2000L) {
                     releaseMiniPlayer()
@@ -333,7 +341,11 @@ class MainActivity : AppCompatActivity() {
             onClickChannel = { item, epg ->
                 focusedChannel = item
                 if (item.type == StreamType.LIVE) {
-                    if (DeviceUtils.isCompactMobile(this) || previewChannel?.streamId == item.streamId) {
+                    if (DeviceUtils.isCompactMobile(this)) {
+                        openFullPlayer(item)
+                    } else if (previewChannel?.streamId == item.streamId && miniPlayer != null) {
+                        enterInstantLiveFullscreen()
+                    } else if (previewChannel?.streamId == item.streamId) {
                         openFullPlayer(item)
                     } else {
                         previewChannel = item
@@ -670,10 +682,42 @@ class MainActivity : AppCompatActivity() {
             finish()
         }
         binding.miniPlayerContainer.setOnClickListener {
-            (previewChannel ?: focusedChannel)?.let { openFullPlayer(it) }
+            if (isInstantFullscreen) {
+                if (binding.miniFullscreenOsd.visibility == View.VISIBLE) hideFsOsd() else showFsOsdTemporarily()
+            } else {
+                val ch = previewChannel ?: focusedChannel ?: return@setOnClickListener
+                if (ch.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this) && previewChannel?.streamId == ch.streamId && miniPlayer != null) {
+                    enterInstantLiveFullscreen()
+                } else {
+                    openFullPlayer(ch)
+                }
+            }
         }
         binding.btnPreviewFullscreen.setOnClickListener {
-            (previewChannel ?: focusedChannel)?.let { openFullPlayer(it) }
+            val ch = previewChannel ?: focusedChannel ?: return@setOnClickListener
+            if (ch.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this) && previewChannel?.streamId == ch.streamId && miniPlayer != null) {
+                enterInstantLiveFullscreen()
+            } else {
+                openFullPlayer(ch)
+            }
+        }
+        binding.btnFsExit.setOnClickListener { exitInstantLiveFullscreen() }
+        binding.btnFsAdvanced.setOnClickListener {
+            val ch = previewChannel ?: return@setOnClickListener
+            exitInstantLiveFullscreen(keepPlaying = true)
+            openFullPlayer(ch)
+        }
+        binding.btnFsFav.setOnClickListener {
+            val ch = previewChannel ?: return@setOnClickListener
+            lifecycleScope.launch(Dispatchers.IO) {
+                val nowFav = db.toggleFavorite(ch.streamId, ch.type)
+                withContext(Dispatchers.Main) {
+                    previewChannel = ch.copy(isFavorite = nowFav)
+                    binding.btnFsFav.text = if (nowFav) "★" else "☆"
+                    binding.btnPreviewFav.text = if (nowFav) "★" else "☆"
+                    showFsOsdTemporarily()
+                }
+            }
         }
         binding.btnPreviewEpg24h.setOnClickListener {
             val ch = focusedChannel ?: previewChannel ?: return@setOnClickListener
@@ -1491,6 +1535,215 @@ class MainActivity : AppCompatActivity() {
         val m = (totalSec % 3600L) / 60L
         val s = totalSec % 60L
         return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
+    }
+
+    private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
+
+    private fun enterInstantLiveFullscreen() {
+        val ch = previewChannel ?: return
+        if (isInstantFullscreen) return
+        isInstantFullscreen = true
+
+        binding.topHeaderBar.visibility = View.GONE
+        binding.categoriesPanel.visibility = View.GONE
+        binding.streamsContainer.visibility = View.GONE
+        binding.previewInfoContainer.visibility = View.GONE
+        binding.mobileBottomNav.visibility = View.GONE
+        binding.btnMobileCategory.visibility = View.GONE
+
+        binding.previewPanel.layoutParams = binding.previewPanel.layoutParams.apply {
+            width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        }
+        binding.previewPanel.setPadding(0, 0, 0, 0)
+        binding.previewPanel.setBackgroundColor(android.graphics.Color.BLACK)
+
+        binding.miniPlayerContainer.layoutParams = binding.miniPlayerContainer.layoutParams.apply {
+            height = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        }
+        binding.miniPlayerContainer.keepScreenOn = true
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = (
+            View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                or View.SYSTEM_UI_FLAG_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                or View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                or View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN
+                or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+        )
+
+        updateFsOsdInfo(ch, repo.getCachedEpg(ch.streamId))
+        showFsOsdTemporarily()
+        binding.miniPlayerView.post {
+            try {
+                miniPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                miniPlayer?.updateVideoSurfaces()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun exitInstantLiveFullscreen(keepPlaying: Boolean = true) {
+        if (!isInstantFullscreen) return
+        isInstantFullscreen = false
+        fsOsdHideJob?.cancel()
+        fsZapJob?.cancel()
+        binding.miniFullscreenOsd.visibility = View.GONE
+
+        @Suppress("DEPRECATION")
+        window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_VISIBLE
+
+        binding.topHeaderBar.visibility = View.VISIBLE
+        binding.streamsContainer.visibility = View.VISIBLE
+        binding.previewInfoContainer.visibility = View.VISIBLE
+
+        val pad = dpToPx(10)
+        binding.previewPanel.layoutParams = binding.previewPanel.layoutParams.apply {
+            width = dpToPx(320)
+        }
+        binding.previewPanel.setPadding(pad, pad, pad, pad)
+        binding.previewPanel.setBackgroundColor(ThemeUtils.headerColor(this))
+
+        binding.miniPlayerContainer.layoutParams = binding.miniPlayerContainer.layoutParams.apply {
+            height = dpToPx(170)
+        }
+        binding.miniPlayerContainer.keepScreenOn = false
+
+        applyModeLayout()
+
+        if (keepPlaying) {
+            binding.miniPlayerView.post {
+                try {
+                    miniPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                    miniPlayer?.updateVideoSurfaces()
+                } catch (_: Throwable) {
+                }
+            }
+        }
+
+        val activeId = previewChannel?.streamId.orEmpty()
+        if (activeId.isNotBlank()) {
+            val pos = channelGuideAdapter.findPositionByStreamId(activeId)
+            if (pos >= 0) {
+                binding.rvStreams.post {
+                    binding.rvStreams.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+                }
+            }
+        }
+    }
+
+    private fun updateFsOsdInfo(ch: StreamItem, epg: EpgNowNext?) {
+        binding.tvFsChannelName.text = ch.name
+        val now = epg?.now
+        binding.tvFsEpgNow.text = if (now != null) "${now.title} (${now.startLabel} - ${now.endLabel})" else "Programação ao vivo"
+        binding.btnFsFav.text = if (ch.isFavorite) "★" else "☆"
+    }
+
+    private fun showFsOsdTemporarily() {
+        binding.miniFullscreenOsd.visibility = View.VISIBLE
+        fsOsdHideJob?.cancel()
+        fsOsdHideJob = lifecycleScope.launch {
+            delay(4500L)
+            if (isInstantFullscreen) {
+                binding.miniFullscreenOsd.visibility = View.GONE
+            }
+        }
+    }
+
+    private fun hideFsOsd() {
+        fsOsdHideJob?.cancel()
+        binding.miniFullscreenOsd.visibility = View.GONE
+    }
+
+    private fun zapInInstantFullscreen(next: Boolean) {
+        val currentId = previewChannel?.streamId ?: return
+        lifecycleScope.launch {
+            val adj = withContext(Dispatchers.IO) {
+                db.getAdjacentLiveStream(currentId, selectedCategoryId, next)
+            } ?: return@launch
+            previewChannel = adj
+            focusedChannel = adj
+            channelGuideAdapter.setActiveStream(adj.streamId)
+            updatePreviewPanelInfo(adj, repo.getCachedEpg(adj.streamId))
+            updateFsOsdInfo(adj, repo.getCachedEpg(adj.streamId))
+            showFsOsdTemporarily()
+            currentFocus?.clearFocus()
+
+            fsZapJob?.cancel()
+            val targetId = adj.streamId
+            fsZapJob = lifecycleScope.launch {
+                delay(260L)
+                if (isInstantFullscreen && previewChannel?.streamId == targetId) {
+                    playInMiniPlayer(adj)
+                    val epg = repo.getShortEpgNowNext(creds, targetId)
+                    if (previewChannel?.streamId == targetId) {
+                        updatePreviewPanelInfo(adj, epg)
+                        updateFsOsdInfo(adj, epg)
+                    }
+                }
+            }
+        }
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (isInstantFullscreen && event.action == KeyEvent.ACTION_DOWN) {
+            val osdBtnFocused = currentFocus?.id == binding.btnFsFav.id ||
+                currentFocus?.id == binding.btnFsAdvanced.id ||
+                currentFocus?.id == binding.btnFsExit.id
+
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_CHANNEL_UP -> {
+                    zapInInstantFullscreen(next = true)
+                    return true
+                }
+                KeyEvent.KEYCODE_DPAD_DOWN, KeyEvent.KEYCODE_CHANNEL_DOWN -> {
+                    zapInInstantFullscreen(next = false)
+                    return true
+                }
+                KeyEvent.KEYCODE_0, KeyEvent.KEYCODE_MEDIA_PREVIOUS, KeyEvent.KEYCODE_LAST_CHANNEL -> {
+                    val prevId = prefs.getPreviousLiveChannelId(previewChannel?.streamId.orEmpty())
+                    if (prevId.isNotBlank()) {
+                        lifecycleScope.launch {
+                            val ch = withContext(Dispatchers.IO) { db.getStreamById(prevId, StreamType.LIVE) } ?: return@launch
+                            previewChannel = ch
+                            focusedChannel = ch
+                            channelGuideAdapter.setActiveStream(ch.streamId)
+                            updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
+                            updateFsOsdInfo(ch, repo.getCachedEpg(ch.streamId))
+                            showFsOsdTemporarily()
+                            playInMiniPlayer(ch)
+                        }
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_LEFT -> {
+                    if (!osdBtnFocused) {
+                        exitInstantLiveFullscreen()
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER -> {
+                    if (!osdBtnFocused) {
+                        if (binding.miniFullscreenOsd.visibility == View.VISIBLE) {
+                            hideFsOsd()
+                        } else {
+                            showFsOsdTemporarily()
+                            binding.btnFsAdvanced.requestFocus()
+                        }
+                        return true
+                    }
+                }
+                KeyEvent.KEYCODE_MENU -> {
+                    val ch = previewChannel
+                    if (ch != null) {
+                        exitInstantLiveFullscreen(keepPlaying = true)
+                        openFullPlayer(ch)
+                        return true
+                    }
+                }
+            }
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     private fun openFullPlayer(item: StreamItem) {
