@@ -10,19 +10,14 @@ import android.text.TextWatcher
 import android.view.View
 import android.widget.EditText
 import android.widget.Toast
-import androidx.annotation.OptIn
+import android.net.Uri
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.lifecycleScope
-import androidx.media3.common.MediaItem
-import androidx.media3.common.PlaybackException
-import androidx.media3.common.Player
-import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
-import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import androidx.recyclerview.widget.GridLayoutManager
 import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
@@ -50,7 +45,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
-@OptIn(UnstableApi::class)
 class MainActivity : AppCompatActivity() {
 
     private lateinit var binding: ActivityMainBinding
@@ -65,7 +59,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var channelGuideAdapter: ChannelGuideAdapter
     private lateinit var posterGridAdapter: PosterGridAdapter
 
-    private var miniPlayer: ExoPlayer? = null
+    private var miniLibVlc: LibVLC? = null
+    private var miniPlayer: VlcMediaPlayer? = null
     private var previewChannel: StreamItem? = null
     private var focusedChannel: StreamItem? = null
     private var previewTriedFallback = false
@@ -76,8 +71,6 @@ class MainActivity : AppCompatActivity() {
     private var selectedCategoryId = "ALL"
     private var selectedCategoryName = "Todos"
     private var currentCategories: List<CategoryItem> = emptyList()
-    private var handingOffToFullPlayer = false
-    private var miniPlayerListener: Player.Listener? = null
     private var lastBackPressMs = 0L
     private var parentalUnlocked = false
     private var searchQuery = ""
@@ -189,24 +182,19 @@ class MainActivity : AppCompatActivity() {
 
     override fun onResume() {
         super.onResume()
-        handingOffToFullPlayer = false
-        val app = application as StreamXApp
         if (DeviceUtils.isCompactMobile(this)) {
-            if (app.sharedPlayer != null) releaseMiniPlayer()
+            releaseMiniPlayer()
             return
         }
-        val sharedId = app.sharedStreamId
-        if (!isPosterGridMode() && sharedId.isNotBlank()) {
+        val lastId = prefs.getLastLiveChannelId()
+        if (!isPosterGridMode() && lastId.isNotBlank()) {
             lifecycleScope.launch {
-                val ch = withContext(Dispatchers.IO) { db.getStreamById(sharedId, StreamType.LIVE) }
+                val ch = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
                 if (ch != null) {
                     previewChannel = ch
                     focusedChannel = ch
                     channelGuideAdapter.setActiveStream(ch.streamId)
                     updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
-                    if (app.sharedPlayer != null) {
-                        playInMiniPlayer(ch)
-                    }
                     val pos = channelGuideAdapter.findPositionByStreamId(ch.streamId)
                     if (pos >= 0) {
                         val lm = binding.rvStreams.layoutManager as? LinearLayoutManager
@@ -222,23 +210,17 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         super.onPause()
-        if (!handingOffToFullPlayer) {
-            detachMiniPlayerViewOnly()
-        }
+        releaseMiniPlayer()
     }
 
     override fun onStop() {
         super.onStop()
-        if (!handingOffToFullPlayer && !isChangingConfigurations) {
-            releaseMiniPlayer()
-        }
+        releaseMiniPlayer()
     }
 
     override fun onDestroy() {
         clockJob?.cancel()
-        if (!handingOffToFullPlayer) {
-            releaseMiniPlayer()
-        }
+        releaseMiniPlayer()
         super.onDestroy()
     }
 
@@ -591,13 +573,6 @@ class MainActivity : AppCompatActivity() {
         val pinActive = prefs.getParentalPin().isNotBlank()
         val pinLabel = if (pinActive) "Controle Parental (PIN): ATIVADO" else "Controle Parental (PIN): DESATIVADO"
 
-        val maxH = prefs.getMaxVideoHeight()
-        val resLabel = when (maxH) {
-            720 -> "Limite de resolução: Máx. 720p"
-            1080 -> "Limite de resolução: Máx. 1080p"
-            else -> "Limite de resolução: Automático"
-        }
-
         val app = application as StreamXApp
         val sleepMin = app.getSleepRemainingMinutes()
         val sleepLabel = if (sleepMin > 0) "Sleep Timer: ${sleepMin} min restantes" else "Sleep Timer: Desativado"
@@ -606,7 +581,6 @@ class MainActivity : AppCompatActivity() {
         val subColorName = if (prefs.getSubtitleColor() == 1) "Amarela" else "Branca"
         val subLabel = "Legendas: $subSizeName / $subColorName"
 
-        val engineLabel = if (prefs.isUseVlcForLive()) "Motor Ao Vivo: LibVLC (Recomendado)" else "Motor Ao Vivo: ExoPlayer (Media3)"
         val protoLabel = if (prefs.isPreferHlsLive()) "Protocolo Ao Vivo: HLS (.m3u8)" else "Protocolo Ao Vivo: MPEG-TS (.ts)"
         val decLabel = if (prefs.isSoftwareVideoDecoder()) "Decodificador de Vídeo: Software (SW)" else "Decodificador de Vídeo: Hardware (HW)"
         val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2.5s)"; 2 -> "Estável (5s)"; else -> "Rápido (1.5s)" }
@@ -616,13 +590,11 @@ class MainActivity : AppCompatActivity() {
 
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
-            engineLabel,
             protoLabel,
             decLabel,
             autoStartLabel,
             bootLabel,
             bufLabel,
-            resLabel,
             clockLabel,
             sleepLabel,
             subLabel,
@@ -638,49 +610,39 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> showAccountStatusDialog()
                     1 -> {
-                        val nextVlc = !prefs.isUseVlcForLive()
-                        prefs.setUseVlcForLive(nextVlc)
-                        app.releaseSharedPlayer()
-                        Toast.makeText(
-                            this,
-                            if (nextVlc) "Motor Ao Vivo: LibVLC ativado." else "Motor Ao Vivo: ExoPlayer (Media3) ativado.",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
-                    2 -> {
                         val nextHls = !prefs.isPreferHlsLive()
                         prefs.setPreferHlsLive(nextHls)
-                        app.releaseSharedPlayer()
+                        releaseMiniPlayer()
                         Toast.makeText(
                             this,
                             if (nextHls) "Protocolo padrão alterado para HLS (.m3u8)." else "Protocolo padrão alterado para MPEG-TS (.ts).",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    3 -> {
+                    2 -> {
                         val nextSw = !prefs.isSoftwareVideoDecoder()
                         prefs.setSoftwareVideoDecoder(nextSw)
-                        app.releaseSharedPlayer()
+                        releaseMiniPlayer()
                         Toast.makeText(
                             this,
-                            if (nextSw) "Decodificador Software (SW) ativado para canais ao vivo." else "Decodificador Hardware (HW) ativado.",
+                            if (nextSw) "Decodificador Software (SW) ativado." else "Decodificador Hardware (HW) ativado.",
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    4 -> {
+                    3 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    4 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    5 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
-                        app.releaseSharedPlayer()
+                        releaseMiniPlayer()
                         val msg = when (nextBuf) {
                             1 -> "Buffer Normal (2.5s) ativado."
                             2 -> "Buffer Estável (5s) ativado para internet oscilando."
@@ -688,30 +650,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
-                        val nextH = when (prefs.getMaxVideoHeight()) {
-                            0 -> 1080
-                            1080 -> 720
-                            else -> 0
-                        }
-                        prefs.setMaxVideoHeight(nextH)
-                        app.sharedPlayer?.let { app.applyTrackPreferences(it) }
-                        val msg = when (nextH) {
-                            720 -> "Resolução limitada a 720p (mais leve)."
-                            1080 -> "Resolução limitada a 1080p."
-                            else -> "Resolução em modo Automático."
-                        }
-                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
-                    }
-                    8 -> {
+                    6 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    9 -> showSleepTimerDialog()
-                    10 -> showSubtitleStyleDialog()
-                    11 -> showServerProfilesDialog()
-                    12 -> {
+                    7 -> showSleepTimerDialog()
+                    8 -> showSubtitleStyleDialog()
+                    9 -> showServerProfilesDialog()
+                    10 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -720,8 +667,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    13 -> configureParentalPin()
-                    14 -> {
+                    11 -> configureParentalPin()
+                    12 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -1010,66 +957,60 @@ class MainActivity : AppCompatActivity() {
         previewTriedFallback = false
 
         val app = application as StreamXApp
-        val exo = app.getOrCreateLivePlayer()
         val preferHls = prefs.isPreferHlsLive()
         val primaryUrl = creds.buildStreamUrl(item, preferHls = preferHls)
         val fallbackUrl = creds.buildStreamUrl(item, preferHls = !preferHls)
+        val cacheMs = app.getCacheMs(true)
 
-        miniPlayerListener?.let { exo.removeListener(it) }
-        val listener = object : Player.Listener {
-            override fun onPlaybackStateChanged(playbackState: Int) {
-                if (playbackState == Player.STATE_ENDED && !previewTriedFallback) {
-                    previewTriedFallback = true
-                    app.sharedUsingHls = !preferHls
-                    exo.stop()
-                    exo.clearMediaItems()
-                    exo.setMediaItem(app.buildMediaItem(fallbackUrl))
-                    exo.prepare()
-                    exo.playWhenReady = true
-                }
+        val vlc = miniLibVlc ?: app.createLibVlc(this, true).also { miniLibVlc = it }
+        val mp = miniPlayer ?: VlcMediaPlayer(vlc).also {
+            it.attachViews(binding.miniPlayerView, null, false, false)
+            miniPlayer = it
+        }
+
+        fun startUrl(u: String) {
+            mp.stop()
+            val m = Media(vlc, Uri.parse(u)).apply {
+                setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
+                addOption(":network-caching=$cacheMs")
+                addOption(":live-caching=$cacheMs")
+                addOption(":http-reconnect")
+                addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
             }
-            override fun onPlayerError(error: PlaybackException) {
-                if (!previewTriedFallback) {
-                    previewTriedFallback = true
-                    app.sharedUsingHls = !preferHls
-                    exo.stop()
-                    exo.clearMediaItems()
-                    exo.setMediaItem(app.buildMediaItem(fallbackUrl))
-                    exo.prepare()
-                    exo.playWhenReady = true
+            mp.media = m
+            m.release()
+            mp.play()
+        }
+
+        mp.setEventListener { ev ->
+            if (ev.type == VlcMediaPlayer.Event.EncounteredError || ev.type == VlcMediaPlayer.Event.EndReached) {
+                runOnUiThread {
+                    if (miniPlayer === mp && !previewTriedFallback) {
+                        previewTriedFallback = true
+                        startUrl(fallbackUrl)
+                    }
                 }
             }
         }
-        exo.addListener(listener)
-        miniPlayerListener = listener
-        binding.miniPlayerView.player = exo
-        miniPlayer = exo
-
-        val alreadyPlayingSame = app.sharedStreamId == item.streamId &&
-            exo.playbackState != Player.STATE_IDLE &&
-            exo.playbackState != Player.STATE_ENDED
-
-        if (!alreadyPlayingSame) {
-            app.sharedStreamId = item.streamId
-            app.sharedUsingHls = preferHls
-            exo.stop()
-            exo.clearMediaItems()
-            exo.setMediaItem(app.buildMediaItem(primaryUrl))
-            exo.prepare()
-        }
-        exo.playWhenReady = true
-    }
-
-    private fun detachMiniPlayerViewOnly() {
-        miniPlayerListener?.let { miniPlayer?.removeListener(it) }
-        miniPlayerListener = null
-        binding.miniPlayerView.player = null
-        miniPlayer = null
+        startUrl(primaryUrl)
     }
 
     private fun releaseMiniPlayer() {
-        detachMiniPlayerViewOnly()
-        (application as StreamXApp).releaseSharedPlayer()
+        miniPlayer?.let { mp ->
+            try {
+                mp.setEventListener(null)
+                mp.stop()
+                mp.detachViews()
+                mp.release()
+            } catch (_: Throwable) {
+            }
+        }
+        miniPlayer = null
+        try {
+            miniLibVlc?.release()
+        } catch (_: Throwable) {
+        }
+        miniLibVlc = null
         binding.tvMiniHint.visibility = View.VISIBLE
     }
 
@@ -1215,18 +1156,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun openFullPlayer(item: StreamItem) {
-        val app = application as StreamXApp
-        val canHandoff = item.type == StreamType.LIVE &&
-            app.sharedPlayer != null &&
-            app.sharedStreamId == item.streamId
-
-        if (canHandoff) {
-            handingOffToFullPlayer = true
-            detachMiniPlayerViewOnly()
-        } else {
-            handingOffToFullPlayer = false
-            releaseMiniPlayer()
-        }
+        releaseMiniPlayer()
 
         val preferHls = prefs.isPreferHlsLive()
         val url = creds.buildStreamUrl(item, preferHls = preferHls)

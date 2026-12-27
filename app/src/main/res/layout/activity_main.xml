@@ -365,13 +365,10 @@
                 android:background="#000000"
                 android:focusable="true">
 
-                <androidx.media3.ui.PlayerView
+                <org.videolan.libvlc.util.VLCVideoLayout
                     android:id="@+id/miniPlayerView"
                     android:layout_width="match_parent"
-                    android:layout_height="match_parent"
-                    app:resize_mode="fit"
-                    app:show_buffering="when_playing"
-                    app:use_controller="false" />
+                    android:layout_height="match_parent" />
 
                 <TextView
                     android:id="@+id/tvMiniHint"
