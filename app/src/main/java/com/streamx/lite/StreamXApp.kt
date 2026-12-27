@@ -96,7 +96,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .followSslRedirects(true)
             .build()
 
-        com.streamx.lite.data.XmltvEpgFallback.init(this, okHttpClient)
+        try { com.streamx.lite.data.XmltvEpgFallback.init(this, okHttpClient) } catch (_: Throwable) {}
 
         Thread {
             try {

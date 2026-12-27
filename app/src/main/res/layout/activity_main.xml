@@ -273,6 +273,7 @@
                 android:textSize="10sp" />
         </LinearLayout>
     </LinearLayout>
+    </HorizontalScrollView>
 
     <!-- Live Search Autocomplete Suggestions Bar (TV Box & Mobile friendly) -->
     <HorizontalScrollView
@@ -291,7 +292,6 @@
             android:layout_height="match_parent"
             android:gravity="center_vertical"
             android:orientation="horizontal" />
-    </HorizontalScrollView>
     </HorizontalScrollView>
 
     <!-- Mobile Category Bar (Visible only on compact phone screens) -->
