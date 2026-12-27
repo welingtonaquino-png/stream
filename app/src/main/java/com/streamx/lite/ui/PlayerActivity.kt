@@ -49,6 +49,7 @@ import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityPlayerBinding
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
+import com.streamx.lite.util.DeviceUtils
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -74,6 +75,7 @@ class PlayerActivity : AppCompatActivity() {
     private var triedFallback = false
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
+    private var stallWatchdogJob: Job? = null
     private val numberBuffer = StringBuilder()
     private var numberInputJob: Job? = null
     private var playerClockJob: Job? = null
@@ -617,26 +619,82 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun activeLiveUrl(): String {
+        return if (triedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
+    }
+
+    private fun isCurrentlyUsingHls(): Boolean {
+        return activeLiveUrl().endsWith(".m3u8", ignoreCase = true)
+    }
+
     private fun updateProtocolButton() {
-        binding.btnProtocol.text = if (triedFallback) "HLS" else "TS"
+        binding.btnProtocol.text = if (isCurrentlyUsingHls()) "HLS" else "TS"
+    }
+
+    private fun cancelLiveStallWatchdog() {
+        stallWatchdogJob?.cancel()
+        stallWatchdogJob = null
+    }
+
+    private fun startLiveStallWatchdog(exo: ExoPlayer) {
+        if (streamType != StreamType.LIVE) return
+        cancelLiveStallWatchdog()
+        stallWatchdogJob = lifecycleScope.launch {
+            delay(7000)
+            if (player !== exo) return@launch
+            if (exo.playbackState != Player.STATE_READY || !exo.isPlaying) {
+                val app = application as StreamXApp
+                if (!triedFallback && fallbackUrl.isNotBlank()) {
+                    triedFallback = true
+                    val nowHls = isCurrentlyUsingHls()
+                    app.sharedUsingHls = nowHls
+                    updateProtocolButton()
+                    binding.tvReconnectStatus.text = if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS..."
+                    binding.tvReconnectStatus.visibility = View.VISIBLE
+                    exo.stop()
+                    exo.clearMediaItems()
+                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.prepare()
+                    exo.playWhenReady = true
+                    startLiveStallWatchdog(exo)
+                } else if (reconnectAttempts < 3) {
+                    reconnectAttempts++
+                    binding.tvReconnectStatus.text = "Reconectando ($reconnectAttempts/3)..."
+                    binding.tvReconnectStatus.visibility = View.VISIBLE
+                    exo.stop()
+                    exo.clearMediaItems()
+                    exo.setMediaItem(MediaItem.fromUri(activeLiveUrl()))
+                    exo.prepare()
+                    exo.playWhenReady = true
+                    startLiveStallWatchdog(exo)
+                }
+            }
+        }
     }
 
     private fun toggleLiveProtocol() {
         if (streamType != StreamType.LIVE || fallbackUrl.isBlank()) return
         val exo = player ?: return
         val app = application as StreamXApp
+        cancelLiveStallWatchdog()
+        reconnectJob?.cancel()
+        reconnectAttempts = 0
         triedFallback = !triedFallback
-        app.sharedUsingHls = triedFallback
+        val nowHls = isCurrentlyUsingHls()
+        app.sharedUsingHls = nowHls
         updateProtocolButton()
-        val nextUrl = if (triedFallback) fallbackUrl else primaryUrl
+        val nextUrl = activeLiveUrl()
         Toast.makeText(
             this,
-            if (triedFallback) "Alternando para HLS..." else "Alternando para MPEG-TS...",
+            if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS...",
             Toast.LENGTH_SHORT
         ).show()
+        exo.stop()
+        exo.clearMediaItems()
         exo.setMediaItem(MediaItem.fromUri(nextUrl))
         exo.prepare()
         exo.playWhenReady = true
+        startLiveStallWatchdog(exo)
     }
 
     private fun recallPreviousChannel() {
@@ -712,14 +770,16 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun switchToLiveStream(item: StreamItem) {
         val creds = prefs.getCredentials() ?: return
+        cancelLiveStallWatchdog()
         reconnectJob?.cancel()
         reconnectAttempts = 0
         binding.tvReconnectStatus.visibility = View.GONE
 
+        val preferHls = prefs.isPreferHlsLive()
         currentStreamId = item.streamId
         prefs.recordLiveChannel(currentStreamId)
-        primaryUrl = creds.buildStreamUrl(item, preferHls = false)
-        fallbackUrl = creds.buildStreamUrl(item, preferHls = true)
+        primaryUrl = creds.buildStreamUrl(item, preferHls = preferHls)
+        fallbackUrl = creds.buildStreamUrl(item, preferHls = !preferHls)
         triedFallback = false
 
         binding.tvPlayerTitle.text = item.name
@@ -728,14 +788,17 @@ class PlayerActivity : AppCompatActivity() {
 
         val app = application as StreamXApp
         app.sharedStreamId = currentStreamId
-        app.sharedUsingHls = false
+        app.sharedUsingHls = preferHls
         updateProtocolButton()
         refreshFavoriteButton()
 
-        player?.apply {
-            setMediaItem(MediaItem.fromUri(primaryUrl))
-            prepare()
-            playWhenReady = true
+        player?.let { exo ->
+            exo.stop()
+            exo.clearMediaItems()
+            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.prepare()
+            exo.playWhenReady = true
+            startLiveStallWatchdog(exo)
         }
         loadShortEpg(currentStreamId)
     }
@@ -780,6 +843,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
+        cancelLiveStallWatchdog()
         reconnectJob?.cancel()
         saveCurrentWatchPosition()
         super.onStop()
@@ -822,11 +886,9 @@ class PlayerActivity : AppCompatActivity() {
         } else {
             app.releaseSharedPlayer()
             val loadControl = app.buildVodLoadControl()
-            val dataSourceFactory = OkHttpDataSource.Factory(app.okHttpClient)
-                .setUserAgent("StreamXLiteTV/2.8 (Android)")
             ExoPlayer.Builder(this, app.buildRenderersFactory())
                 .setLoadControl(loadControl)
-                .setMediaSourceFactory(DefaultMediaSourceFactory(dataSourceFactory))
+                .setMediaSourceFactory(app.buildMediaSourceFactory())
                 .setAudioAttributes(app.buildAudioAttributes(), true)
                 .build()
                 .also { app.applyTrackPreferences(it) }
@@ -835,9 +897,40 @@ class PlayerActivity : AppCompatActivity() {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState == Player.STATE_READY) {
+                    cancelLiveStallWatchdog()
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
                     updateTechBadge()
+                } else if (playbackState == Player.STATE_BUFFERING && isLive) {
+                    startLiveStallWatchdog(exo)
+                } else if (playbackState == Player.STATE_ENDED && isLive) {
+                    // Live stream closed unexpectedly (common on 1-frame drop) — fallback or reconnect
+                    cancelLiveStallWatchdog()
+                    if (!triedFallback && fallbackUrl.isNotBlank()) {
+                        triedFallback = true
+                        app.sharedUsingHls = isCurrentlyUsingHls()
+                        updateProtocolButton()
+                        exo.stop()
+                        exo.clearMediaItems()
+                        exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                        exo.prepare()
+                        exo.playWhenReady = true
+                        startLiveStallWatchdog(exo)
+                    } else if (reconnectAttempts < 3) {
+                        reconnectAttempts++
+                        binding.tvReconnectStatus.text = "Reconectando ($reconnectAttempts/3)..."
+                        binding.tvReconnectStatus.visibility = View.VISIBLE
+                        reconnectJob?.cancel()
+                        reconnectJob = lifecycleScope.launch {
+                            delay(2000)
+                            exo.stop()
+                            exo.clearMediaItems()
+                            exo.setMediaItem(MediaItem.fromUri(activeLiveUrl()))
+                            exo.prepare()
+                            exo.playWhenReady = true
+                            startLiveStallWatchdog(exo)
+                        }
+                    }
                 } else if (playbackState == Player.STATE_ENDED && streamType == StreamType.SERIES) {
                     if (seriesId.isNotBlank()) {
                         db.markEpisodeWatched(currentStreamId, seriesId)
@@ -857,15 +950,19 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                cancelLiveStallWatchdog()
                 if (!triedFallback && fallbackUrl.isNotBlank()) {
                     triedFallback = true
                     if (isLive) {
-                        app.sharedUsingHls = true
+                        app.sharedUsingHls = isCurrentlyUsingHls()
                         updateProtocolButton()
                     }
+                    exo.stop()
+                    exo.clearMediaItems()
                     exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
+                    if (isLive) startLiveStallWatchdog(exo)
                     return
                 }
                 if (reconnectAttempts < 3) {
@@ -875,10 +972,13 @@ class PlayerActivity : AppCompatActivity() {
                     reconnectJob?.cancel()
                     reconnectJob = lifecycleScope.launch {
                         delay(2500)
-                        val retryUrl = if (triedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
+                        val retryUrl = activeLiveUrl()
+                        exo.stop()
+                        exo.clearMediaItems()
                         exo.setMediaItem(MediaItem.fromUri(retryUrl))
                         exo.prepare()
                         exo.playWhenReady = true
+                        if (isLive) startLiveStallWatchdog(exo)
                     }
                 } else {
                     binding.tvReconnectStatus.visibility = View.GONE
@@ -895,18 +995,23 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.player = exo
 
         if (adoptingShared) {
-            triedFallback = app.sharedUsingHls
+            val primaryIsHls = primaryUrl.endsWith(".m3u8", ignoreCase = true)
+            triedFallback = (app.sharedUsingHls != primaryIsHls)
             updateProtocolButton()
             exo.playWhenReady = true
             binding.root.post { updateTechBadge() }
+            if (exo.playbackState != Player.STATE_READY) startLiveStallWatchdog(exo)
         } else {
             if (isLive) {
                 app.sharedStreamId = currentStreamId
-                app.sharedUsingHls = false
+                app.sharedUsingHls = primaryUrl.endsWith(".m3u8", ignoreCase = true)
                 updateProtocolButton()
             }
+            exo.stop()
+            exo.clearMediaItems()
             exo.setMediaItem(MediaItem.fromUri(primaryUrl))
             exo.prepare()
+            if (isLive) startLiveStallWatchdog(exo)
 
             if (!isLive && currentStreamId.isNotBlank()) {
                 lifecycleScope.launch {
@@ -932,8 +1037,9 @@ class PlayerActivity : AppCompatActivity() {
         binding.playerView.player = null
         player = null
 
-        if (streamType == StreamType.LIVE && isFinishing) {
-            // Keep sharedPlayer alive so MainActivity mini-player resumes with zero reload!
+        cancelLiveStallWatchdog()
+        if (streamType == StreamType.LIVE && isFinishing && !DeviceUtils.isCompactMobile(this)) {
+            // Keep sharedPlayer alive ONLY when MainActivity has a visible mini-player (TV/tablet)
             app.sharedStreamId = currentStreamId
         } else if (streamType == StreamType.LIVE) {
             app.releaseSharedPlayer()

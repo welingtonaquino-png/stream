@@ -178,4 +178,10 @@ class PrefsManager(context: Context) {
     fun setPlayerClockEnabled(enabled: Boolean) {
         prefs.edit().putBoolean("player_clock", enabled).apply()
     }
+
+    // Default Live TV protocol: false = MPEG-TS (.ts), true = HLS (.m3u8)
+    fun isPreferHlsLive(): Boolean = prefs.getBoolean("prefer_hls_live", false)
+    fun setPreferHlsLive(preferHls: Boolean) {
+        prefs.edit().putBoolean("prefer_hls_live", preferHls).apply()
+    }
 }

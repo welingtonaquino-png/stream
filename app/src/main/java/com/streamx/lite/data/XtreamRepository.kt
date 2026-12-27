@@ -7,6 +7,7 @@ import com.google.gson.JsonObject
 import com.google.gson.JsonParser
 import com.google.gson.stream.JsonReader
 import com.google.gson.stream.JsonToken
+import com.streamx.lite.model.AccountInfo
 import com.streamx.lite.model.Credentials
 import com.streamx.lite.model.EpgNowNext
 import com.streamx.lite.model.EpgProgram
@@ -61,6 +62,33 @@ class XtreamRepository(
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun getAccountInfo(creds: Credentials): AccountInfo? = withContext(Dispatchers.IO) {
+        try {
+            val req = Request.Builder().url(creds.apiUrl()).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@withContext null
+                val body = resp.body?.string().orEmpty()
+                val root = JsonParser.parseString(body).asJsonObject
+                val u = root.getAsJsonObject("user_info") ?: return@withContext null
+                val status = u.get("status")?.takeIf { !it.isJsonNull }?.asString ?: "Desconhecido"
+                val expRaw = u.get("exp_date")?.takeIf { !it.isJsonNull }?.asString.orEmpty().trim()
+                val expSec = expRaw.toLongOrNull() ?: 0L
+                val activeCons = u.get("active_cons")?.takeIf { !it.isJsonNull }?.asString ?: "0"
+                val maxCons = u.get("max_connections")?.takeIf { !it.isJsonNull }?.asString ?: "1"
+                val isTrial = (u.get("is_trial")?.takeIf { !it.isJsonNull }?.asString ?: "0") == "1"
+                AccountInfo(
+                    status = status,
+                    expDateMs = if (expSec > 0L) expSec * 1000L else 0L,
+                    activeCons = activeCons,
+                    maxCons = maxCons,
+                    isTrial = isTrial
+                )
+            }
+        } catch (_: Exception) {
+            null
         }
     }
 

@@ -23,6 +23,8 @@ import androidx.media3.exoplayer.audio.AudioSink
 import androidx.media3.exoplayer.audio.DefaultAudioSink
 import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.extractor.ts.DefaultTsPayloadReaderFactory
 import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
@@ -43,6 +45,9 @@ import java.util.concurrent.TimeUnit
 class StreamXApp : Application(), ImageLoaderFactory {
 
     lateinit var okHttpClient: OkHttpClient
+        private set
+
+    lateinit var streamOkHttpClient: OkHttpClient
         private set
 
     // Single shared ExoPlayer instance for zero-reload Mini-Player <-> Fullscreen handoff
@@ -70,6 +75,14 @@ class StreamXApp : Application(), ImageLoaderFactory {
         okHttpClient = OkHttpClient.Builder()
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        streamOkHttpClient = OkHttpClient.Builder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(20, TimeUnit.SECONDS)
+            .retryOnConnectionFailure(true)
             .followRedirects(true)
             .followSslRedirects(true)
             .build()
@@ -171,17 +184,28 @@ class StreamXApp : Application(), ImageLoaderFactory {
     }
 
     @OptIn(UnstableApi::class)
+    fun buildMediaSourceFactory(): DefaultMediaSourceFactory {
+        val dsFactory = OkHttpDataSource.Factory(streamOkHttpClient)
+            .setUserAgent("VLC/3.0.20 LibVLC/3.0.20")
+        val extractorsFactory = DefaultExtractorsFactory()
+            .setTsExtractorFlags(
+                DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
+                    DefaultTsPayloadReaderFactory.FLAG_DETECT_ACCESS_UNITS
+            )
+            .setTsExtractorTimestampSearchBytes(2000 * 188)
+        return DefaultMediaSourceFactory(dsFactory, extractorsFactory)
+    }
+
+    @OptIn(UnstableApi::class)
     fun getOrCreateLivePlayer(): ExoPlayer {
         sharedPlayer?.let {
             applyTrackPreferences(it)
             return it
         }
         val loadControl = buildLiveLoadControl()
-        val dsFactory = OkHttpDataSource.Factory(okHttpClient)
-            .setUserAgent("StreamXLiteTV/2.8 (Android)")
         return ExoPlayer.Builder(this, buildRenderersFactory())
             .setLoadControl(loadControl)
-            .setMediaSourceFactory(DefaultMediaSourceFactory(dsFactory))
+            .setMediaSourceFactory(buildMediaSourceFactory())
             .setAudioAttributes(buildAudioAttributes(), true)
             .build()
             .also {
@@ -222,18 +246,18 @@ class StreamXApp : Application(), ImageLoaderFactory {
     fun buildLiveLoadControl(): DefaultLoadControl {
         return when (PrefsManager(this).getBufferProfile()) {
             1 -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(6_000, 18_000, 2_000, 3_500)
+                .setBufferDurationsMs(8_000, 20_000, 2_500, 4_000)
                 .setTargetBufferBytes(10 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
             2 -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(12_000, 30_000, 5_000, 7_000)
+                .setBufferDurationsMs(15_000, 35_000, 5_000, 7_500)
                 .setTargetBufferBytes(14 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
             else -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(3_500, 12_000, 800, 1_800)
-                .setTargetBufferBytes(8 * 1024 * 1024)
+                .setBufferDurationsMs(5_000, 15_000, 1_500, 2_500)
+                .setTargetBufferBytes(10 * 1024 * 1024)
                 .setPrioritizeTimeOverSizeThresholds(false)
                 .build()
         }
@@ -271,10 +295,11 @@ class StreamXApp : Application(), ImageLoaderFactory {
                         .setTitle("🔔 Vai começar agora")
                         .setMessage("${program.title}\nCanal: ${channel.name} (${program.startLabel})")
                         .setPositiveButton("Ir para o canal") { _, _ ->
+                            val preferHls = PrefsManager(this).isPreferHlsLive()
                             val i = Intent(act, PlayerActivity::class.java).apply {
                                 putExtra("title", channel.name)
-                                putExtra("url", creds.buildStreamUrl(channel, preferHls = false))
-                                putExtra("fallback_url", creds.buildStreamUrl(channel, preferHls = true))
+                                putExtra("url", creds.buildStreamUrl(channel, preferHls = preferHls))
+                                putExtra("fallback_url", creds.buildStreamUrl(channel, preferHls = !preferHls))
                                 putExtra("stream_id", channel.streamId)
                                 putExtra("stream_type", StreamType.LIVE)
                                 putExtra("category_id", channel.categoryId)

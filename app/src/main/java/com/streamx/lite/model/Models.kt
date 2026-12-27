@@ -104,3 +104,11 @@ data class UpdateInfo(
     val downloadUrl: String,
     val releaseNotes: String
 )
+
+data class AccountInfo(
+    val status: String,
+    val expDateMs: Long,
+    val activeCons: String,
+    val maxCons: String,
+    val isTrial: Boolean
+)

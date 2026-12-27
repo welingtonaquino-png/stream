@@ -132,6 +132,7 @@ class MainActivity : AppCompatActivity() {
         })
 
         updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
+        checkAccountExpirationSilently()
 
         lifecycleScope.launch {
             val hasData = withContext(Dispatchers.IO) { db.hasData() }
@@ -190,6 +191,10 @@ class MainActivity : AppCompatActivity() {
         super.onResume()
         handingOffToFullPlayer = false
         val app = application as StreamXApp
+        if (DeviceUtils.isCompactMobile(this)) {
+            if (app.sharedPlayer != null) releaseMiniPlayer()
+            return
+        }
         val sharedId = app.sharedStreamId
         if (!isPosterGridMode() && sharedId.isNotBlank()) {
             lifecycleScope.launch {
@@ -601,12 +606,15 @@ class MainActivity : AppCompatActivity() {
         val subColorName = if (prefs.getSubtitleColor() == 1) "Amarela" else "Branca"
         val subLabel = "Legendas: $subSizeName / $subColorName"
 
-        val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2s)"; 2 -> "Estável (5s)"; else -> "Rápido (800ms)" }
+        val protoLabel = if (prefs.isPreferHlsLive()) "Protocolo Ao Vivo: HLS (.m3u8)" else "Protocolo Ao Vivo: MPEG-TS (.ts)"
+        val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2.5s)"; 2 -> "Estável (5s)"; else -> "Rápido (1.5s)" }
         val bufLabel = "Perfil de Buffer: $bufName"
         val clockLabel = if (prefs.isPlayerClockEnabled()) "Relógio no player: ATIVADO" else "Relógio no player: DESATIVADO"
         val bootLabel = if (prefs.isLaunchOnBoot()) "Iniciar ao ligar TV Box: ATIVADO" else "Iniciar ao ligar TV Box: DESATIVADO"
 
         val options = arrayOf(
+            "Status da Conta / Validade da Lista",
+            protoLabel,
             autoStartLabel,
             bootLabel,
             bufLabel,
@@ -624,28 +632,39 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Configurações — Welington IPTV Player")
             .setItems(options) { _, which ->
                 when (which) {
-                    0 -> {
+                    0 -> showAccountStatusDialog()
+                    1 -> {
+                        val nextHls = !prefs.isPreferHlsLive()
+                        prefs.setPreferHlsLive(nextHls)
+                        app.releaseSharedPlayer()
+                        Toast.makeText(
+                            this,
+                            if (nextHls) "Protocolo padrão alterado para HLS (.m3u8)." else "Protocolo padrão alterado para MPEG-TS (.ts).",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    2 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    1 -> {
+                    3 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    2 -> {
+                    4 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
                         app.releaseSharedPlayer()
                         val msg = when (nextBuf) {
-                            1 -> "Buffer Normal (2s) ativado."
+                            1 -> "Buffer Normal (2.5s) ativado."
                             2 -> "Buffer Estável (5s) ativado para internet oscilando."
-                            else -> "Buffer Rápido (800ms) ativado."
+                            else -> "Buffer Rápido (1.5s) ativado."
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    3 -> {
+                    5 -> {
                         val nextH = when (prefs.getMaxVideoHeight()) {
                             0 -> 1080
                             1080 -> 720
@@ -660,15 +679,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    6 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> showSleepTimerDialog()
-                    6 -> showSubtitleStyleDialog()
-                    7 -> showServerProfilesDialog()
-                    8 -> {
+                    7 -> showSleepTimerDialog()
+                    8 -> showSubtitleStyleDialog()
+                    9 -> showServerProfilesDialog()
+                    10 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -677,8 +696,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    9 -> configureParentalPin()
-                    10 -> {
+                    11 -> configureParentalPin()
+                    12 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -695,6 +714,69 @@ class MainActivity : AppCompatActivity() {
             }
             .setNegativeButton("Fechar", null)
             .show()
+    }
+
+    private fun checkAccountExpirationSilently() {
+        lifecycleScope.launch {
+            val info = repo.getAccountInfo(creds) ?: return@launch
+            val now = System.currentTimeMillis()
+            val fmt = SimpleDateFormat("dd/MM/yyyy", Locale.getDefault())
+            val isExpired = !info.status.equals("Active", ignoreCase = true) ||
+                (info.expDateMs > 0L && info.expDateMs <= now)
+            if (isExpired) {
+                val dateStr = if (info.expDateMs > 0L) " em ${fmt.format(Date(info.expDateMs))}" else ""
+                Toast.makeText(this@MainActivity, "⚠ Sua lista IPTV expirou$dateStr!", Toast.LENGTH_LONG).show()
+            } else if (info.expDateMs > 0L) {
+                val daysLeft = ((info.expDateMs - now) / 86_400_000L).toInt()
+                if (daysLeft <= 3) {
+                    val label = if (daysLeft <= 0) "hoje" else "em $daysLeft dia(s)"
+                    Toast.makeText(
+                        this@MainActivity,
+                        "⚠ Sua lista IPTV vence $label (${fmt.format(Date(info.expDateMs))}).",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    private fun showAccountStatusDialog() {
+        lifecycleScope.launch {
+            Toast.makeText(this@MainActivity, "Consultando servidor...", Toast.LENGTH_SHORT).show()
+            val info = repo.getAccountInfo(creds)
+            if (info == null) {
+                Toast.makeText(this@MainActivity, "Não foi possível consultar o status da conta.", Toast.LENGTH_SHORT).show()
+                return@launch
+            }
+            val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
+            val now = System.currentTimeMillis()
+            val expText = when {
+                info.expDateMs <= 0L -> "Sem data de vencimento (Ilimitada)"
+                info.expDateMs <= now -> "EXPIRADA em ${fmt.format(Date(info.expDateMs))}"
+                else -> {
+                    val days = ((info.expDateMs - now) / 86_400_000L).toInt()
+                    "${fmt.format(Date(info.expDateMs))} ($days dias restantes)"
+                }
+            }
+            val statusPt = when {
+                info.status.equals("Active", ignoreCase = true) && (info.expDateMs <= 0L || info.expDateMs > now) -> "Ativa"
+                info.status.equals("Expired", ignoreCase = true) || (info.expDateMs in 1..now) -> "Expirada"
+                else -> info.status
+            }
+            val tipo = if (info.isTrial) "Teste (Trial)" else "Assinatura"
+            val msg = buildString {
+                append("Usuário: ${creds.username}\n")
+                append("Servidor: ${creds.cleanServer}\n")
+                append("Status: $statusPt ($tipo)\n")
+                append("Validade: $expText\n")
+                append("Conexões: ${info.activeCons} / ${info.maxCons}")
+            }
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Status da Conta IPTV")
+                .setMessage(msg)
+                .setPositiveButton("OK", null)
+                .show()
+        }
     }
 
     private fun showRecentChannelsDialog() {
@@ -898,21 +980,36 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun playInMiniPlayer(item: StreamItem) {
+        if (DeviceUtils.isCompactMobile(this)) return
         if (item.type == StreamType.LIVE) prefs.recordLiveChannel(item.streamId)
         binding.tvMiniHint.visibility = View.GONE
         previewTriedFallback = false
 
         val app = application as StreamXApp
         val exo = app.getOrCreateLivePlayer()
-        val primaryUrl = creds.buildStreamUrl(item, preferHls = false)
-        val fallbackUrl = creds.buildStreamUrl(item, preferHls = true)
+        val preferHls = prefs.isPreferHlsLive()
+        val primaryUrl = creds.buildStreamUrl(item, preferHls = preferHls)
+        val fallbackUrl = creds.buildStreamUrl(item, preferHls = !preferHls)
 
         miniPlayerListener?.let { exo.removeListener(it) }
         val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState == Player.STATE_ENDED && !previewTriedFallback) {
+                    previewTriedFallback = true
+                    app.sharedUsingHls = !preferHls
+                    exo.stop()
+                    exo.clearMediaItems()
+                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.prepare()
+                    exo.playWhenReady = true
+                }
+            }
             override fun onPlayerError(error: PlaybackException) {
                 if (!previewTriedFallback) {
                     previewTriedFallback = true
-                    app.sharedUsingHls = true
+                    app.sharedUsingHls = !preferHls
+                    exo.stop()
+                    exo.clearMediaItems()
                     exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
@@ -930,7 +1027,9 @@ class MainActivity : AppCompatActivity() {
 
         if (!alreadyPlayingSame) {
             app.sharedStreamId = item.streamId
-            app.sharedUsingHls = false
+            app.sharedUsingHls = preferHls
+            exo.stop()
+            exo.clearMediaItems()
             exo.setMediaItem(MediaItem.fromUri(primaryUrl))
             exo.prepare()
         }
@@ -1105,9 +1204,10 @@ class MainActivity : AppCompatActivity() {
             releaseMiniPlayer()
         }
 
-        val url = creds.buildStreamUrl(item, preferHls = false)
+        val preferHls = prefs.isPreferHlsLive()
+        val url = creds.buildStreamUrl(item, preferHls = preferHls)
         val fallbackUrl = if (item.type == StreamType.LIVE) {
-            creds.buildStreamUrl(item, preferHls = true)
+            creds.buildStreamUrl(item, preferHls = !preferHls)
         } else ""
 
         val i = Intent(this, PlayerActivity::class.java).apply {

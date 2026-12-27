@@ -2,7 +2,7 @@
 
 Player IPTV nativo (Xtream Codes) ultra-fluido em **Kotlin + Media3 (ExoPlayer) + FFmpeg + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v3.2)
+## Principais Recursos (v3.3)
 
 ### Interface & Navegação
 - **Layout 3 Zonas na TV Box:** categorias à esquerda, guia de canais com EPG ao vivo no centro e painel de pré-visualização com Mini-Player à direita (transição instantânea sem recarregar para Tela Cheia).
@@ -28,6 +28,7 @@ Player IPTV nativo (Xtream Codes) ultra-fluido em **Kotlin + Media3 (ExoPlayer) 
 - **Lembrete no Guia EPG 24h (`🔔`):** clique em programas futuros no Guia 24h para receber alerta na hora com botão *Ir para o canal*.
 - **Abrir ao ligar a TV Box:** opção em **⚙ Config** (`BootReceiver`) para iniciar automaticamente como receptor dedicado.
 - **Sleep Timer:** desligamento automático do player e do app em `15`, `30`, `60` ou `90` minutos.
+- **Status da Conta & Aviso de Vencimento:** exibe data de expiração, status e conexões ativas em **⚙ Config**, e avisa automaticamente ao abrir o app quando a lista vence ou faltam até 3 dias.
 - **Multi-servidores (Perfis):** salve e alterne entre diferentes contas/servidores Xtream Codes direto em **⚙ Config**.
 - **Sincronização silenciosa 24h:** atualiza a lista em segundo plano automaticamente após 24 horas sem travar o uso.
 - **Controle Parental (PIN):** bloqueie categorias +18 com um clique e proteja com PIN.
