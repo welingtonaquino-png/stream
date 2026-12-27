@@ -1,4 +1,4 @@
-# StreamX TV v2.3 — Receptor IPTV Completo e Ultra-Fluido para TV Box
+# Welington Xstream IPTV Player Completo e Ultra-Fluido para TV Box
 
 Novidades da **v2.3**:
 - **Zapping instantâneo:** Cima/Baixo (`CH+/CH-`) trocam de canal a qualquer momento, mesmo com o banner do player aberto.
