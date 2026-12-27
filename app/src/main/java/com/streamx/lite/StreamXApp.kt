@@ -167,13 +167,11 @@ class StreamXApp : Application(), ImageLoaderFactory {
             else -> "16"
         }
         val subColor = if (prefs.getSubtitleColor() == 1) "16776960" else "16777215"
-        val aoutOpt = if (isLive) "--aout=android_audiotrack,opensles" else "--aout=opensles"
+        val vodAudioMode = prefs.getVodAudioOutputMode()
         val options = arrayListOf(
             "--network-caching=$cacheMs",
             "--live-caching=$cacheMs",
             "--http-reconnect",
-            "--no-spdif",
-            aoutOpt,
             "--audio-language=por,pt,pt-BR,pob",
             "--freetype-rel-fontsize=$subSize",
             "--freetype-color=$subColor",
@@ -181,6 +179,43 @@ class StreamXApp : Application(), ImageLoaderFactory {
             "--drop-late-frames",
             "--skip-frames"
         )
+        if (isLive) {
+            options.add("--aout=android_audiotrack,opensles")
+            options.add("--no-spdif")
+            options.add("--stereo-mode=1")
+            options.add("--force-dolby-surround=0")
+        } else {
+            when (vodAudioMode) {
+                1 -> {
+                    // Auto VLC audio output + Stereo 2.0 downmix
+                    options.add("--no-spdif")
+                    options.add("--stereo-mode=1")
+                    options.add("--force-dolby-surround=0")
+                    options.add("--no-audio-time-stretch")
+                }
+                2 -> {
+                    // OpenSL ES + Stereo 2.0 downmix
+                    options.add("--aout=opensles")
+                    options.add("--no-spdif")
+                    options.add("--stereo-mode=1")
+                    options.add("--force-dolby-surround=0")
+                    options.add("--no-audio-time-stretch")
+                }
+                3 -> {
+                    // HDMI Passthrough 5.1 (AudioTrack)
+                    options.add("--aout=android_audiotrack")
+                    options.add("--spdif")
+                }
+                else -> {
+                    // Default (0): AudioTrack + Stereo 2.0 downmix (fixes 5.1 AC3/EAC3 silence on TV Boxes)
+                    options.add("--aout=android_audiotrack")
+                    options.add("--no-spdif")
+                    options.add("--stereo-mode=1")
+                    options.add("--force-dolby-surround=0")
+                    options.add("--no-audio-time-stretch")
+                }
+            }
+        }
         if (isLive) when (prefs.getAudioLevelerMode()) {
             2 -> {
                 options.add("--audio-filter=compressor:normvol")

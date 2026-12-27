@@ -4,6 +4,8 @@ import android.app.PictureInPictureParams
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.media.AudioAttributes
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
@@ -65,6 +67,7 @@ class PlayerActivity : AppCompatActivity() {
     private var speedIdx = 1
     private var streamInfoJob: Job? = null
     private var audioLimiter: DynamicsProcessing? = null
+    private var audioFocusRequest: AudioFocusRequest? = null
     private var currentNextEpg: EpgProgram? = null
 
     private val srtPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -582,8 +585,50 @@ class PlayerActivity : AppCompatActivity() {
         return String.format("%+.1fs", sec)
     }
 
+    private fun vodAudioModeLabel(mode: Int): String = when (mode) {
+        1 -> "Estéreo 2.0 • Auto VLC"
+        2 -> "Estéreo 2.0 • OpenSL ES"
+        3 -> "HDMI Passthrough 5.1"
+        else -> "Estéreo 2.0 • AudioTrack"
+    }
+
+    private fun describeActiveAudio(mp: VlcMediaPlayer): String {
+        return try {
+            val media = mp.media ?: return "-"
+            try {
+                val parts = ArrayList<String>()
+                val count = media.trackCount
+                for (i in 0 until count) {
+                    val tr = media.getTrack(i)
+                    if (tr is IMedia.AudioTrack) {
+                        val codec = tr.codec?.ifBlank { "?" } ?: "?"
+                        val ch = if (tr.channels > 0) "${tr.channels}ch" else ""
+                        val hz = if (tr.rate > 0) "${tr.rate / 1000}kHz" else ""
+                        val info = listOf(codec, ch, hz).filter { it.isNotBlank() }.joinToString(" ")
+                        if (info.isNotBlank()) parts.add(info)
+                    }
+                }
+                if (parts.isEmpty()) "-" else parts.first()
+            } finally {
+                media.release()
+            }
+        } catch (_: Throwable) {
+            "-"
+        }
+    }
+
+    private fun reloadPlayerAtCurrentPosition() {
+        val curPos = try { vlcPlayer?.time ?: 0L } catch (_: Throwable) { 0L }
+        if (streamType != StreamType.LIVE && curPos > 3_000L) {
+            pendingResumePosMs = curPos
+        }
+        releasePlayer()
+        initPlayer()
+    }
+
     private fun showAudioTracksDialog() {
         val mp = vlcPlayer ?: return
+        val isLive = streamType == StreamType.LIVE
         val tracks = mp.audioTracks?.toList().orEmpty()
         val currentId = mp.audioTrack
         val labels = ArrayList<String>()
@@ -591,6 +636,11 @@ class PlayerActivity : AppCompatActivity() {
             val mark = if (t.id == currentId) " ✓" else ""
             labels.add((t.name ?: "Faixa ${t.id}") + mark)
         }
+        val aoutIdx = if (!isLive) {
+            val idx = labels.size
+            labels.add("Saída VOD: ${vodAudioModeLabel(prefs.getVodAudioOutputMode())} (trocar)")
+            idx
+        } else -1
         val levelerIdx = labels.size
         val curLev = when (prefs.getAudioLevelerMode()) {
             2 -> "Forte (Anti-Pico)"
@@ -602,14 +652,30 @@ class PlayerActivity : AppCompatActivity() {
         labels.add("Sincronia de Áudio: -0,5s (adiantar)")
         labels.add("Sincronia de Áudio: +0,5s (atrasar)")
         labels.add("Resetar sincronia de áudio (0,0s)")
+        val extIdx = labels.size
+        labels.add("Abrir no Player Externo (VLC/MX/Sistema)")
 
         val curDelay = mp.audioDelay
-        val title = if (curDelay == 0L) "Áudio" else "Áudio (sincronia: ${formatDelaySec(curDelay)})"
+        val audioInfo = describeActiveAudio(mp)
+        val infoTag = if (audioInfo != "-") " • $audioInfo" else ""
+        val delayTag = if (curDelay != 0L) " (${formatDelaySec(curDelay)})" else ""
+        val title = "Áudio$infoTag$delayTag"
         AlertDialog.Builder(this)
             .setTitle(title)
             .setItems(labels.toTypedArray()) { _, which ->
                 when {
-                    which < levelerIdx -> tracks.getOrNull(which)?.let { mp.setAudioTrack(it.id) }
+                    which < tracks.size -> tracks.getOrNull(which)?.let {
+                        mp.setAudioTrack(it.id)
+                        if (mp.volume in 0..99) mp.volume = 100
+                    }
+                    which == aoutIdx -> {
+                        val nextMode = (prefs.getVodAudioOutputMode() + 1) % 4
+                        prefs.setVodAudioOutputMode(nextMode)
+                        val lbl = vodAudioModeLabel(nextMode)
+                        showHudBadge("Saída: $lbl")
+                        Toast.makeText(this, "Recarregando com: $lbl", Toast.LENGTH_SHORT).show()
+                        reloadPlayerAtCurrentPosition()
+                    }
                     which == levelerIdx -> {
                         val nextMode = (prefs.getAudioLevelerMode() + 1) % 3
                         prefs.setAudioLevelerMode(nextMode)
@@ -631,6 +697,7 @@ class PlayerActivity : AppCompatActivity() {
                         mp.setAudioDelay(next)
                         showHudBadge("Áudio ${formatDelaySec(next)}")
                     }
+                    which == extIdx -> openExternalPlayer(activeUrl())
                     else -> {
                         mp.setAudioDelay(0L)
                         showHudBadge("Áudio 0,0s")
@@ -1165,8 +1232,45 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun requestPlayerAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val attrs = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
+                    .build()
+                val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(attrs)
+                    .setAcceptsDelayedFocusGain(true)
+                    .build()
+                audioFocusRequest = req
+                am.requestAudioFocus(req)
+            } else {
+                @Suppress("DEPRECATION")
+                am.requestAudioFocus(null, AudioManager.STREAM_MUSIC, AudioManager.AUDIOFOCUS_GAIN)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun abandonPlayerAudioFocus() {
+        try {
+            val am = getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                audioFocusRequest?.let { am.abandonAudioFocusRequest(it) }
+                audioFocusRequest = null
+            } else {
+                @Suppress("DEPRECATION")
+                am.abandonAudioFocus(null)
+            }
+        } catch (_: Throwable) {
+        }
+    }
+
     private fun initPlayer() {
         if (vlcPlayer != null || primaryUrl.isBlank()) return
+        requestPlayerAudioFocus()
         val app = application as StreamXApp
         val isLive = streamType == StreamType.LIVE
 
@@ -1222,6 +1326,7 @@ class PlayerActivity : AppCompatActivity() {
                     ensureAudio()
                     if (!isLive) {
                         binding.root.postDelayed({ if (vlcPlayer === mp) ensureAudio() }, 700L)
+                        binding.root.postDelayed({ if (vlcPlayer === mp) ensureAudio() }, 1800L)
                     }
                     if (!isLive && pendingResumePosMs > 10_000L) {
                         val resumeTarget = pendingResumePosMs
@@ -1232,6 +1337,21 @@ class PlayerActivity : AppCompatActivity() {
                             "Retomando de ${formatTime(resumeTarget)}",
                             Toast.LENGTH_SHORT
                         ).show()
+                    }
+                }
+                VlcMediaPlayer.Event.ESAdded -> runOnUiThread {
+                    if (vlcPlayer !== mp || isLive) return@runOnUiThread
+                    try {
+                        if (mp.volume in 0..99) mp.volume = 100
+                        val tracks = mp.audioTracks?.filter { it.id != -1 }.orEmpty()
+                        if (mp.audioTrack == -1 && tracks.isNotEmpty()) {
+                            val pt = tracks.firstOrNull {
+                                val n = (it.name ?: "").lowercase()
+                                n.contains("portug") || n.contains("por") || n.contains("pt") || n.contains("bra")
+                            }
+                            mp.audioTrack = (pt ?: tracks.first()).id
+                        }
+                    } catch (_: Throwable) {
                     }
                 }
                 VlcMediaPlayer.Event.Paused -> runOnUiThread {
@@ -1334,9 +1454,15 @@ class PlayerActivity : AppCompatActivity() {
         val isLive = streamType == StreamType.LIVE
         val cacheMs = (application as StreamXApp).getCacheMs(isLive)
         mp.stop()
+        val vodAudioMode = prefs.getVodAudioOutputMode()
         val media = Media(vlc, Uri.parse(url)).apply {
             setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
-            addOption(":no-spdif")
+            if (!isLive && vodAudioMode == 3) {
+                addOption(":spdif")
+            } else {
+                addOption(":no-spdif")
+                addOption(":stereo-mode=1")
+            }
             addOption(":network-caching=$cacheMs")
             addOption(":live-caching=$cacheMs")
             addOption(":http-reconnect")
@@ -1398,6 +1524,7 @@ class PlayerActivity : AppCompatActivity() {
         } catch (_: Throwable) {
         }
         libVlc = null
+        abandonPlayerAudioFocus()
     }
 
     private fun loadShortEpg(streamId: String) {
@@ -1525,7 +1652,9 @@ class PlayerActivity : AppCompatActivity() {
                         append("Motor: LibVLC 3.6.5 ($dec)\n")
                         append("Vídeo: $res • $fps • $codec\n")
                         append("Bitrate: $bitrate • Proto: $proto\n")
-                        append("Áudio: ${mp.audioTracksCount} faixas (${formatDelaySec(mp.audioDelay)})\n")
+                        val aInfo = describeActiveAudio(mp)
+                        val aMode = if (streamType == StreamType.LIVE) "Live" else vodAudioModeLabel(prefs.getVodAudioOutputMode())
+                        append("Áudio: ${mp.audioTracksCount} faixas • $aInfo • $aMode (${formatDelaySec(mp.audioDelay)})\n")
                         append("Legendas: ${mp.spuTracksCount} faixas (${formatDelaySec(mp.spuDelay)})\n")
                         if (host.isNotBlank()) append("Servidor: $host")
                     }

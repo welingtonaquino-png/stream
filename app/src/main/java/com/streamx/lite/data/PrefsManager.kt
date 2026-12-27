@@ -209,6 +209,14 @@ class PrefsManager(context: Context) {
         prefs.edit().putInt("audio_leveler_mode", mode.coerceIn(0, 2)).apply()
     }
 
+    // VOD/Series audio output mode:
+    // 0 = Estereo 2.0 + AudioTrack (padrao), 1 = Estereo 2.0 + Auto VLC,
+    // 2 = Estereo 2.0 + OpenSL ES, 3 = HDMI Passthrough 5.1 (AudioTrack)
+    fun getVodAudioOutputMode(): Int = prefs.getInt("vod_audio_output_mode", 0)
+    fun setVodAudioOutputMode(mode: Int) {
+        prefs.edit().putInt("vod_audio_output_mode", mode.coerceIn(0, 3)).apply()
+    }
+
     // External Brazilian XMLTV EPG Fallback (epgshare01 BR1 + EPG-Scrapper-BR + optional custom URL)
     fun isExternalEpgEnabled(): Boolean = prefs.getBoolean("external_epg_enabled", true)
     fun setExternalEpgEnabled(enabled: Boolean) {
