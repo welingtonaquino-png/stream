@@ -1062,6 +1062,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showQrTransferMenu() {
+        if (!DeviceUtils.hasCamera(this)) {
+            showTvReceiveQrDialog()
+            return
+        }
         val items = arrayOf(
             "TV → Celular: Puxar conta + Favoritos da TV (Ler QR)",
             "Celular → TV: Enviar conta atual + Favoritos e Histórico",

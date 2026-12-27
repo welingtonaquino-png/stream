@@ -18,6 +18,11 @@ object DeviceUtils {
         return !pm.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN)
     }
 
+    fun hasCamera(context: Context): Boolean {
+        if (isTv(context)) return false
+        return context.packageManager.hasSystemFeature(PackageManager.FEATURE_CAMERA_ANY)
+    }
+
     fun isCompactMobile(context: Context): Boolean {
         if (isTv(context)) return false
         return context.resources.configuration.screenWidthDp < 680

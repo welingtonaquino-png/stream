@@ -98,6 +98,10 @@ class LoginActivity : AppCompatActivity() {
         }
 
         binding.btnQrLogin.setOnClickListener {
+            if (!DeviceUtils.hasCamera(this)) {
+                showQrPairingDialog()
+                return@setOnClickListener
+            }
             val options = arrayOf(
                 "📥 Puxar conta da TV Box (Ler QR Code da TV)",
                 "📺 Mostrar QR Code nesta tela (Receber do Celular)"
