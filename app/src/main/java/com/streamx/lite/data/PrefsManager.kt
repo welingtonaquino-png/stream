@@ -202,4 +202,10 @@ class PrefsManager(context: Context) {
     fun setFontScaleMode(mode: Int) {
         prefs.edit().putInt("font_scale_mode", mode.coerceIn(0, 2)).apply()
     }
+
+    // Audio volume leveler / anti-spike: 0 = Desativado, 1 = Suave, 2 = Forte (Anti-Pico, padrao)
+    fun getAudioLevelerMode(): Int = prefs.getInt("audio_leveler_mode", 2)
+    fun setAudioLevelerMode(mode: Int) {
+        prefs.edit().putInt("audio_leveler_mode", mode.coerceIn(0, 2)).apply()
+    }
 }

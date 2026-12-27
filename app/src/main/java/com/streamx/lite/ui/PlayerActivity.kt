@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.media.AudioManager
+import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -63,6 +64,7 @@ class PlayerActivity : AppCompatActivity() {
     private val speedSteps = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     private var speedIdx = 1
     private var streamInfoJob: Job? = null
+    private var audioLimiter: DynamicsProcessing? = null
     private var currentNextEpg: EpgProgram? = null
 
     private val srtPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -580,6 +582,13 @@ class PlayerActivity : AppCompatActivity() {
             val mark = if (t.id == currentId) " ✓" else ""
             labels.add((t.name ?: "Faixa ${t.id}") + mark)
         }
+        val levelerIdx = labels.size
+        val curLev = when (prefs.getAudioLevelerMode()) {
+            2 -> "Forte (Anti-Pico)"
+            1 -> "Suave"
+            else -> "Desativado"
+        }
+        labels.add("Nivelador de Volume: $curLev (trocar)")
         val syncBaseIdx = labels.size
         labels.add("Sincronia de Áudio: -0,5s (adiantar)")
         labels.add("Sincronia de Áudio: +0,5s (atrasar)")
@@ -591,7 +600,18 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(title)
             .setItems(labels.toTypedArray()) { _, which ->
                 when {
-                    which < syncBaseIdx -> tracks.getOrNull(which)?.let { mp.setAudioTrack(it.id) }
+                    which < levelerIdx -> tracks.getOrNull(which)?.let { mp.setAudioTrack(it.id) }
+                    which == levelerIdx -> {
+                        val nextMode = (prefs.getAudioLevelerMode() + 1) % 3
+                        prefs.setAudioLevelerMode(nextMode)
+                        applyAudioLimiter()
+                        val lbl = when (nextMode) {
+                            2 -> "Anti-Pico Forte"
+                            1 -> "Normalizador Suave"
+                            else -> "Desativado"
+                        }
+                        showHudBadge("Áudio: $lbl")
+                    }
                     which == syncBaseIdx -> {
                         val next = mp.audioDelay - 500_000L
                         mp.setAudioDelay(next)
@@ -782,6 +802,7 @@ class PlayerActivity : AppCompatActivity() {
         cancelNextEpisodeCountdown(dismissed = false)
         streamInfoJob?.cancel()
         closeMultiView()
+        releaseAudioLimiter()
         reconnectAttempts = 0
         triedFallback = !triedFallback
         val nowHls = isCurrentlyUsingHls()
@@ -1051,6 +1072,7 @@ class PlayerActivity : AppCompatActivity() {
 
         libVlc = vlc
         vlcPlayer = mp
+        applyAudioLimiter()
 
         if (!isLive && currentStreamId.isNotBlank()) {
             lifecycleScope.launch {
@@ -1379,5 +1401,48 @@ class PlayerActivity : AppCompatActivity() {
         secondScreenAudioActive = false
         vlcPlayer?.setVolume(100)
         binding.secondScreenContainer.visibility = View.GONE
+    }
+
+    private fun applyAudioLimiter() {
+        releaseAudioLimiter()
+        val mode = prefs.getAudioLevelerMode()
+        if (mode <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
+        try {
+            val cfg = DynamicsProcessing.Config.Builder(
+                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
+                2,
+                false, 0,
+                false, 0,
+                false, 0,
+                true
+            ).build()
+            val dp = DynamicsProcessing(0, 0, cfg)
+            val thresholdDb = if (mode == 2) -10f else -5f
+            val ratio = if (mode == 2) 10f else 4f
+            val limiter = DynamicsProcessing.Limiter(
+                true,
+                true,
+                0,
+                5f,
+                150f,
+                ratio,
+                thresholdDb,
+                0f
+            )
+            dp.setLimiterAllChannelsTo(limiter)
+            dp.enabled = true
+            audioLimiter = dp
+        } catch (_: Throwable) {
+            releaseAudioLimiter()
+        }
+    }
+
+    private fun releaseAudioLimiter() {
+        try {
+            audioLimiter?.enabled = false
+            audioLimiter?.release()
+        } catch (_: Throwable) {
+        }
+        audioLimiter = null
     }
 }

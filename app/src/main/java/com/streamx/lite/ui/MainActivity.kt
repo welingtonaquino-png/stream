@@ -621,12 +621,19 @@ class MainActivity : AppCompatActivity() {
         val bootLabel = if (prefs.isLaunchOnBoot()) "Iniciar ao ligar TV Box: ATIVADO" else "Iniciar ao ligar TV Box: DESATIVADO"
         val themeLabel = "Tema Visual: ${ThemeUtils.themeName(prefs.getAppTheme())}"
         val fontLabel = "Tamanho da Fonte (Grade): ${ThemeUtils.fontScaleName(prefs.getFontScaleMode())}"
+        val levelerName = when (prefs.getAudioLevelerMode()) {
+            2 -> "Forte (Anti-Pico)"
+            1 -> "Suave (Normalizador)"
+            else -> "Desativado"
+        }
+        val levelerLabel = "Nivelador de Volume: $levelerName"
 
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
             "Parear Celular ↔ TV (QR Code / M3U / Favoritos)",
             protoLabel,
             decLabel,
+            levelerLabel,
             autoStartLabel,
             bootLabel,
             bufLabel,
@@ -668,16 +675,27 @@ class MainActivity : AppCompatActivity() {
                         ).show()
                     }
                     4 -> {
+                        val nextMode = (prefs.getAudioLevelerMode() + 1) % 3
+                        prefs.setAudioLevelerMode(nextMode)
+                        releaseMiniPlayer()
+                        val msg = when (nextMode) {
+                            2 -> "Nivelador Forte (Anti-Pico / Modo Noturno) ativado."
+                            1 -> "Nivelador Suave (Normalizador) ativado."
+                            else -> "Nivelador de volume desativado (áudio original)."
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    5 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    6 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    7 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
                         releaseMiniPlayer()
@@ -688,15 +706,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
+                    8 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    8 -> showSleepTimerDialog()
-                    9 -> showSubtitleStyleDialog()
-                    10 -> showServerProfilesDialog()
-                    11 -> {
+                    9 -> showSleepTimerDialog()
+                    10 -> showSubtitleStyleDialog()
+                    11 -> showServerProfilesDialog()
+                    12 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -705,8 +723,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    12 -> configureParentalPin()
-                    13 -> {
+                    13 -> configureParentalPin()
+                    14 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -719,13 +737,13 @@ class MainActivity : AppCompatActivity() {
                             loadCategoriesAndResetStreams()
                         }
                     }
-                    14 -> {
+                    15 -> {
                         val nextTheme = (prefs.getAppTheme() + 1) % 3
                         prefs.setAppTheme(nextTheme)
                         ThemeUtils.applyMainTheme(binding.root, binding.previewPanel, binding.categoriesPanel)
                         Toast.makeText(this, "Tema: ${ThemeUtils.themeName(nextTheme)}", Toast.LENGTH_SHORT).show()
                     }
-                    15 -> {
+                    16 -> {
                         val nextFont = (prefs.getFontScaleMode() + 1) % 3
                         prefs.setFontScaleMode(nextFont)
                         Toast.makeText(this, "Fonte: ${ThemeUtils.fontScaleName(nextFont)}", Toast.LENGTH_SHORT).show()

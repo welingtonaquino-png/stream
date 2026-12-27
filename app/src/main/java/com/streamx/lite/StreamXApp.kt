@@ -90,6 +90,27 @@ class StreamXApp : Application(), ImageLoaderFactory {
             "--drop-late-frames",
             "--skip-frames"
         )
+        when (prefs.getAudioLevelerMode()) {
+            2 -> {
+                options.add("--audio-filter=compressor:normvol")
+                options.add("--compressor-rms-peak=0.2")
+                options.add("--compressor-attack=25.0")
+                options.add("--compressor-release=250.0")
+                options.add("--compressor-threshold=-20.0")
+                options.add("--compressor-ratio=10.0")
+                options.add("--compressor-knee=2.5")
+                options.add("--compressor-makeup-gain=4.0")
+                options.add("--norm-buff-size=20")
+                options.add("--norm-max-level=1.6")
+                options.add("--audio-replay-gain-peak-protection")
+            }
+            1 -> {
+                options.add("--audio-filter=normvol")
+                options.add("--norm-buff-size=20")
+                options.add("--norm-max-level=1.8")
+                options.add("--audio-replay-gain-peak-protection")
+            }
+        }
         if (isLive) {
             options.add("--clock-jitter=0")
             options.add("--clock-synchro=0")
