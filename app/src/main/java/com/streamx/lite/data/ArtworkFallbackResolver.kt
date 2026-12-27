@@ -6,7 +6,9 @@ import android.graphics.ColorFilter
 import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.RectF
+import android.util.LruCache
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.Drawable
@@ -37,6 +39,11 @@ class ArtworkFallbackResolver(
             .connectTimeout(3, TimeUnit.SECONDS)
             .readTimeout(3, TimeUnit.SECONDS)
             .build()
+    }
+
+    fun getCachedFallback(item: StreamItem): String? {
+        val v = memCache["${item.type}:${item.streamId}"] ?: return null
+        return v.ifBlank { null }
     }
 
     suspend fun resolveFallback(item: StreamItem): String? = withContext(Dispatchers.IO) {
@@ -292,21 +299,31 @@ class ArtworkFallbackResolver(
             Color.parseColor("#4F46E5")  // Indigo
         )
 
+        private val MONO_PREFIX_RE = Regex("^\\s*(?:\\[[^\\]]*\\]|[A-Z]{2,4}\\s*[|:\\-/]+)\\s*", RegexOption.IGNORE_CASE)
+        private val MONO_TAG_RE = Regex("\\b(4K|UHD|FHD|HD|SD|H265|HEVC|LEG|DUB|BR)\\b", RegexOption.IGNORE_CASE)
+        private val MONO_SPLIT_RE = Regex("[\\s\\-_|:/]+")
+        private val DARK_BASE = Color.parseColor("#0B1324")
+        private val monogramCache = LruCache<String, Drawable>(180)
+
         fun createMonogramDrawable(rawName: String, isPoster: Boolean = false): Drawable {
+            val cacheKey = if (isPoster) "P:$rawName" else "L:$rawName"
+            monogramCache.get(cacheKey)?.let { return it }
+
             val cleaned = rawName
-                .replace(Regex("^\\s*(?:\\[[^\\]]*\\]|[A-Z]{2,4}\\s*[|:\\-/]+)\\s*", RegexOption.IGNORE_CASE), "")
-                .replace(Regex("\\b(4K|UHD|FHD|HD|SD|H265|HEVC|LEG|DUB|BR)\\b", RegexOption.IGNORE_CASE), " ")
+                .replace(MONO_PREFIX_RE, "")
+                .replace(MONO_TAG_RE, " ")
                 .trim()
-            val words = cleaned.split(Regex("[\\s\\-_|:/]+")).filter { it.any { c -> c.isLetterOrDigit() } }
+            val words = cleaned.split(MONO_SPLIT_RE).filter { it.isNotEmpty() && it[0].isLetterOrDigit() }
             val initials = when {
-                words.size >= 2 -> "${words[0].first()}${words[1].first()}".uppercase()
+                words.size >= 2 -> "${words[0][0]}${words[1][0]}".uppercase()
                 words.size == 1 -> words[0].take(if (isPoster) 2 else 3).uppercase()
                 else -> "TV"
             }
             val hash = abs((cleaned.ifBlank { rawName }).hashCode())
             val accent = PALETTE[hash % PALETTE.size]
-            val darkBase = Color.parseColor("#0B1324")
-            return MonogramBadgeDrawable(initials, accent, darkBase, isPoster)
+            val drawable = MonogramBadgeDrawable(initials, accent, DARK_BASE, isPoster)
+            monogramCache.put(cacheKey, drawable)
+            return drawable
         }
 
         private class MonogramBadgeDrawable(
@@ -327,11 +344,13 @@ class ArtworkFallbackResolver(
                 typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
             }
             private val rect = RectF()
+            private var radius = 12f
+            private var textCy = 0f
 
-            override fun draw(canvas: Canvas) {
-                val b = bounds
-                if (b.width() <= 0 || b.height() <= 0) return
-                rect.set(b.left.toFloat(), b.top.toFloat(), b.right.toFloat(), b.bottom.toFloat())
+            override fun onBoundsChange(bounds: Rect) {
+                super.onBoundsChange(bounds)
+                if (bounds.width() <= 0 || bounds.height() <= 0) return
+                rect.set(bounds.left.toFloat(), bounds.top.toFloat(), bounds.right.toFloat(), bounds.bottom.toFloat())
                 val topTint = Color.argb(
                     if (isPoster) 190 else 215,
                     Color.red(accentColor),
@@ -342,15 +361,24 @@ class ArtworkFallbackResolver(
                     rect.left, rect.top, rect.right, rect.bottom,
                     topTint, baseColor, Shader.TileMode.CLAMP
                 )
-                val radius = if (isPoster) 14f else (minOf(rect.width(), rect.height()) * 0.22f)
-                canvas.drawRoundRect(rect, radius, radius, bgPaint)
-                canvas.drawRoundRect(rect, radius, radius, borderPaint)
-
                 val minSide = minOf(rect.width(), rect.height())
+                radius = if (isPoster) 14f else (minSide * 0.22f)
                 textPaint.textSize = minSide * (if (isPoster) 0.28f else 0.38f)
                 val fm = textPaint.fontMetrics
-                val cy = rect.centerY() - (fm.ascent + fm.descent) / 2f
-                canvas.drawText(initials, rect.centerX(), cy, textPaint)
+                textCy = rect.centerY() - (fm.ascent + fm.descent) / 2f
+            }
+
+            override fun draw(canvas: Canvas) {
+                if (rect.width() <= 0f || rect.height() <= 0f) {
+                    if (bounds.width() > 0 && bounds.height() > 0) {
+                        onBoundsChange(bounds)
+                    } else {
+                        return
+                    }
+                }
+                canvas.drawRoundRect(rect, radius, radius, bgPaint)
+                canvas.drawRoundRect(rect, radius, radius, borderPaint)
+                canvas.drawText(initials, rect.centerX(), textCy, textPaint)
             }
 
             override fun setAlpha(alpha: Int) {

@@ -21,6 +21,7 @@ import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 class CategoryAdapter(
@@ -244,13 +245,27 @@ class ChannelGuideAdapter(
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
 
         fun triggerLogoFallback() {
+            val cachedFallback = artworkResolver.getCachedFallback(item)
+            if (!cachedFallback.isNullOrBlank()) {
+                items[position] = items[position].copy(iconUrl = cachedFallback)
+                holder.binding.ivLogo.load(cachedFallback) {
+                    size(96, 96)
+                    crossfade(false)
+                    placeholder(monogram)
+                    error(monogram)
+                }
+                return
+            }
             holder.logoJob?.cancel()
             holder.logoJob = scope.launch {
+                delay(240L)
+                if (holder.bindingAdapterPosition != position) return@launch
                 val fallback = artworkResolver.resolveFallback(item)
                 if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
                     items[position] = items[position].copy(iconUrl = fallback)
                     holder.binding.ivLogo.load(fallback) {
                         size(96, 96)
+                        crossfade(false)
                         placeholder(monogram)
                         error(monogram)
                     }
@@ -261,6 +276,7 @@ class ChannelGuideAdapter(
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivLogo.load(item.iconUrl) {
                 size(96, 96)
+                crossfade(false)
                 placeholder(monogram)
                 error(monogram)
                 listener(onError = { _, _ -> triggerLogoFallback() })
@@ -281,6 +297,8 @@ class ChannelGuideAdapter(
                 holder.binding.tvEpgNext.text = ""
 
                 holder.epgJob = scope.launch {
+                    delay(200L)
+                    if (holder.bindingAdapterPosition != position) return@launch
                     val epg = repo.getShortEpgNowNext(creds, item.streamId)
                     if (holder.bindingAdapterPosition == position) {
                         bindEpg(holder.binding, epg)
@@ -403,13 +421,27 @@ class PosterGridAdapter(
         holder.artJob?.cancel()
 
         fun triggerPosterFallback() {
+            val cachedFallback = artworkResolver.getCachedFallback(item)
+            if (!cachedFallback.isNullOrBlank()) {
+                items[position] = items[position].copy(iconUrl = cachedFallback)
+                holder.binding.ivPoster.load(cachedFallback) {
+                    size(220, 330)
+                    crossfade(false)
+                    placeholder(monogram)
+                    error(monogram)
+                }
+                return
+            }
             holder.artJob?.cancel()
             holder.artJob = scope.launch {
+                delay(240L)
+                if (holder.bindingAdapterPosition != position) return@launch
                 val fallback = artworkResolver.resolveFallback(item)
                 if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
                     items[position] = items[position].copy(iconUrl = fallback)
                     holder.binding.ivPoster.load(fallback) {
                         size(220, 330)
+                        crossfade(false)
                         placeholder(monogram)
                         error(monogram)
                     }
@@ -420,6 +452,7 @@ class PosterGridAdapter(
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivPoster.load(item.iconUrl) {
                 size(220, 330)
+                crossfade(false)
                 placeholder(monogram)
                 error(monogram)
                 listener(onError = { _, _ -> triggerPosterFallback() })

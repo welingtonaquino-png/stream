@@ -103,9 +103,10 @@ class MainActivity : AppCompatActivity() {
     private var currentOffset = 0
     private var isLoadingPage = false
     private var endReached = false
-    private val pageSize = 50
+    private val pageSize = 100
 
     private var searchJob: Job? = null
+    private var focusUpdateJob: Job? = null
     private var clockJob: Job? = null
 
     override fun attachBaseContext(newBase: Context) {
@@ -304,8 +305,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
         )
-        binding.rvCategories.layoutManager = LinearLayoutManager(this)
+        binding.rvCategories.layoutManager = createTvLinearLayoutManager(triggerPaging = false)
+        binding.rvCategories.setHasFixedSize(true)
+        binding.rvCategories.setItemViewCacheSize(16)
+        binding.rvCategories.itemAnimator = null
         binding.rvCategories.adapter = categoryAdapter
+
+        binding.rvStreams.setHasFixedSize(true)
+        binding.rvStreams.setItemViewCacheSize(24)
+        binding.rvStreams.itemAnimator = null
 
         channelGuideAdapter = ChannelGuideAdapter(
             scope = lifecycleScope,
@@ -314,7 +322,13 @@ class MainActivity : AppCompatActivity() {
             creds = creds,
             onFocusChannel = { item, epg ->
                 focusedChannel = item
-                updatePreviewPanelInfo(item, epg)
+                focusUpdateJob?.cancel()
+                focusUpdateJob = lifecycleScope.launch {
+                    delay(140L)
+                    if (focusedChannel?.streamId == item.streamId) {
+                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId))
+                    }
+                }
             },
             onClickChannel = { item, epg ->
                 focusedChannel = item
@@ -369,13 +383,68 @@ class MainActivity : AppCompatActivity() {
                     is LinearLayoutManager -> lm.findLastVisibleItemPosition()
                     else -> return
                 }
-                if (lastVisible >= total - 12) {
+                if (lastVisible >= total - 30) {
                     loadNextPage()
                 }
             }
         })
 
         applyModeLayout()
+    }
+
+    private fun createTvLinearLayoutManager(triggerPaging: Boolean): LinearLayoutManager {
+        return object : LinearLayoutManager(this) {
+            override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
+                if (direction == View.FOCUS_DOWN) {
+                    val itemView = findContainingItemView(focused) ?: return super.onInterceptFocusSearch(focused, direction)
+                    val pos = getPosition(itemView)
+                    if (pos != RecyclerView.NO_POSITION) {
+                        if (triggerPaging && !isLoadingPage && !endReached && pos >= itemCount - 30) {
+                            loadNextPage()
+                        }
+                        if (pos >= itemCount - 1) {
+                            // Never wrap focus back to the top of the list when reaching the bottom!
+                            return focused
+                        }
+                        val nextView = findViewByPosition(pos + 1)
+                        if (nextView != null) {
+                            return nextView
+                        }
+                        scrollToPosition(pos + 1)
+                        return focused
+                    }
+                }
+                return super.onInterceptFocusSearch(focused, direction)
+            }
+        }
+    }
+
+    private fun createTvGridLayoutManager(spans: Int): GridLayoutManager {
+        return object : GridLayoutManager(this, spans) {
+            override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
+                if (direction == View.FOCUS_DOWN) {
+                    val itemView = findContainingItemView(focused) ?: return super.onInterceptFocusSearch(focused, direction)
+                    val pos = getPosition(itemView)
+                    if (pos != RecyclerView.NO_POSITION) {
+                        if (!isLoadingPage && !endReached && pos >= itemCount - 30) {
+                            loadNextPage()
+                        }
+                        val nextRowPos = pos + spans
+                        if (nextRowPos >= itemCount) {
+                            val lastRowStart = ((itemCount - 1) / spans) * spans
+                            return if (pos >= lastRowStart) focused else (findViewByPosition(itemCount - 1) ?: focused)
+                        }
+                        val nextView = findViewByPosition(nextRowPos)
+                        if (nextView != null) {
+                            return nextView
+                        }
+                        scrollToPosition(nextRowPos)
+                        return focused
+                    }
+                }
+                return super.onInterceptFocusSearch(focused, direction)
+            }
+        }
     }
 
     private fun isPosterGridMode(): Boolean {
@@ -428,11 +497,11 @@ class MainActivity : AppCompatActivity() {
                 !DeviceUtils.isTv(this) -> 3
                 else -> 4
             }
-            binding.rvStreams.layoutManager = GridLayoutManager(this, spans)
+            binding.rvStreams.layoutManager = createTvGridLayoutManager(spans)
             binding.rvStreams.adapter = posterGridAdapter
         } else {
             if (compactMobile) releaseMiniPlayer()
-            binding.rvStreams.layoutManager = LinearLayoutManager(this)
+            binding.rvStreams.layoutManager = createTvLinearLayoutManager(triggerPaging = true)
             binding.rvStreams.adapter = channelGuideAdapter
         }
     }
@@ -469,7 +538,7 @@ class MainActivity : AppCompatActivity() {
             binding.tabLive, binding.tabVod, binding.tabSeries, binding.tabFavorites, binding.tabContinue
         )
         for (tab in topTabs) {
-            tab.setTextColor(if (tab.isSelected) accent else primary)
+            tab.setTextColor(if (tab.isSelected) android.graphics.Color.WHITE else primary)
         }
     }
 
