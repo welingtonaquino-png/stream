@@ -81,6 +81,8 @@ pub struct IptvApp {
     input_m3u: String,
     show_login: bool,
     show_m3u_box: bool,
+    show_password: bool,
+    qr_pull_url: String,
 
     // QR Pairing Modal
     show_qr_modal: bool,
@@ -145,6 +147,8 @@ impl IptvApp {
             input_m3u: String::new(),
             show_login,
             show_m3u_box: false,
+            show_password: false,
+            qr_pull_url: String::new(),
             show_qr_modal: false,
             qr_handle: None,
             qr_texture: None,
@@ -241,8 +245,8 @@ impl IptvApp {
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let client = xtream::build_client();
-            if let Ok(st) = xtream::authenticate(&client, &creds) {
-                let _ = tx.send(BgEvent::LoginOk(creds, st));
+            if let Ok((resolved, st)) = xtream::authenticate(&client, &creds) {
+                let _ = tx.send(BgEvent::LoginOk(resolved, st));
             }
         });
     }
@@ -258,8 +262,8 @@ impl IptvApp {
         std::thread::spawn(move || {
             let client = xtream::build_client();
             match xtream::authenticate(&client, &creds) {
-                Ok(st) => {
-                    let _ = tx.send(BgEvent::LoginOk(creds, st));
+                Ok((resolved, st)) => {
+                    let _ = tx.send(BgEvent::LoginOk(resolved, st));
                 }
                 Err(e) => {
                     let _ = tx.send(BgEvent::LoginErr(e));
@@ -561,12 +565,39 @@ impl IptvApp {
         }
     }
 
+    fn trigger_pull_from_qr_url(&mut self) {
+        let raw = self.qr_pull_url.trim().to_string();
+        if raw.is_empty() {
+            self.qr_status = "Cole o endereço http://192.168... exibido no QR da TV/Celular.".to_string();
+            return;
+        }
+        self.is_busy = true;
+        self.qr_status = "Puxando conta do celular/TV...".to_string();
+        let tx = self.qr_tx.clone();
+        let err_tx = self.tx.clone();
+        std::thread::spawn(move || {
+            let client = xtream::build_client();
+            match xtream::pull_from_android_qr(&client, &raw) {
+                Ok((creds, favorites)) => {
+                    let _ = tx.send(QrPayload {
+                        creds: Some(creds),
+                        favorites,
+                    });
+                }
+                Err(e) => {
+                    let _ = err_tx.send(BgEvent::LoginErr(e));
+                }
+            }
+        });
+    }
+
     fn render_qr_modal(&mut self, ctx: &egui::Context) {
         if !self.show_qr_modal {
             return;
         }
         let mut open = true;
-        egui::Window::new("📱 Login / Sincronizar via QR Code")
+        let mut do_pull = false;
+        egui::Window::new("Login / Sincronizar via QR Code")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
@@ -574,14 +605,29 @@ impl IptvApp {
             .show(ctx, |ui| {
                 ui.vertical_centered(|ui| {
                     if let Some(tex) = &self.qr_texture {
-                        ui.image((tex.id(), egui::vec2(240.0, 240.0)));
+                        ui.image((tex.id(), egui::vec2(220.0, 220.0)));
                     }
-                    ui.add_space(10.0);
+                    ui.add_space(8.0);
                     ui.label(&self.qr_status);
+                    ui.label("Se o celular nao conectar (Firewall do Windows), use a opcao abaixo:");
+                    ui.add_space(8.0);
+                    ui.separator();
                     ui.add_space(6.0);
-                    ui.label("O celular e o PC precisam estar na mesma rede Wi-Fi.");
+                    ui.label("Puxar direto da TV Box / Celular (bypassa Firewall):");
+                    ui.add_sized(
+                        [380.0, 26.0],
+                        egui::TextEdit::singleline(&mut self.qr_pull_url)
+                            .hint_text("http://192.168.x.x:porta/pair?t=..."),
+                    );
+                    ui.add_space(6.0);
+                    if ui.button("Puxar Conta Agora").clicked() {
+                        do_pull = true;
+                    }
                 });
             });
+        if do_pull {
+            self.trigger_pull_from_qr_url();
+        }
         if !open {
             self.stop_qr_pairing();
         }
@@ -622,10 +668,13 @@ impl IptvApp {
                             ui.add_sized([410.0, 28.0], egui::TextEdit::singleline(&mut self.input_user));
                             ui.add_space(8.0);
 
-                            ui.label(egui::RichText::new("Senha").color(p.muted));
+                            ui.horizontal(|ui| {
+                                ui.label(egui::RichText::new("Senha").color(p.muted));
+                                ui.checkbox(&mut self.show_password, "Mostrar senha");
+                            });
                             ui.add_sized(
                                 [410.0, 28.0],
-                                egui::TextEdit::singleline(&mut self.input_pass).password(true),
+                                egui::TextEdit::singleline(&mut self.input_pass).password(!self.show_password),
                             );
                             ui.add_space(14.0);
 
@@ -678,13 +727,13 @@ impl IptvApp {
 
                         ui.add_space(12.0);
                         ui.horizontal(|ui| {
-                            if ui.button("📱 Entrar com QR Code").clicked() {
+                            if ui.button("[QR] Entrar com QR Code").clicked() {
                                 open_qr = true;
                             }
                             let toggle_lbl = if self.show_m3u_box {
-                                "🔑 Usar Xtream Codes"
+                                "Usar Xtream Codes"
                             } else {
-                                "📋 Usar Lista M3U"
+                                "[M3U] Usar Lista M3U"
                             };
                             if ui.button(toggle_lbl).clicked() {
                                 self.show_m3u_box = !self.show_m3u_box;
@@ -697,7 +746,7 @@ impl IptvApp {
                             let profiles = self.config.profiles.clone();
                             for prof in profiles {
                                 if ui
-                                    .button(format!("👤 {} ({})", prof.label, prof.creds.clean_server()))
+                                    .button(format!("Perfil: {} ({})", prof.label, prof.creds.clean_server()))
                                     .clicked()
                                 {
                                     self.input_server = prof.creds.server.clone();
@@ -727,7 +776,7 @@ impl IptvApp {
         let mut open = true;
         let mut play_req: Option<(String, String, String)> = None;
 
-        egui::Window::new(format!("🎞️ {title}"))
+        egui::Window::new(format!("{title}"))
             .open(&mut open)
             .default_size([560.0, 480.0])
             .show(ctx, |ui| {
@@ -791,7 +840,7 @@ impl IptvApp {
             return;
         };
         let mut open = true;
-        egui::Window::new("🎬 Info IMDb")
+        egui::Window::new("Info IMDb")
             .open(&mut open)
             .collapsible(false)
             .default_size([400.0, 180.0])
@@ -828,7 +877,7 @@ impl IptvApp {
         let mut theme_changed = false;
         let mut open_qr = false;
 
-        egui::Window::new("⚙ Configurações")
+        egui::Window::new("Configurações")
             .open(&mut open)
             .default_size([470.0, 440.0])
             .show(ctx, |ui| {
@@ -858,7 +907,7 @@ impl IptvApp {
                 }
 
                 ui.add_space(10.0);
-                ui.label("⏱ Sleep Timer (desligamento automático):");
+                ui.label("Sleep Timer (desligamento automático):");
                 ui.horizontal(|ui| {
                     for mins in [0u64, 15, 30, 60, 90, 120] {
                         let lbl = if mins == 0 {
@@ -879,9 +928,9 @@ impl IptvApp {
                 });
 
                 ui.add_space(12.0);
-                ui.label("📌 Filiais preferidas fixadas:");
+                ui.label("Filiais preferidas fixadas:");
                 if self.config.preferred_affiliates.is_empty() {
-                    ui.label("Nenhuma filial fixada. Clique em 📌 ao lado de uma Globo/SBT/Record/Band.");
+                    ui.label("Nenhuma filial fixada. Clique em [Fixar] ao lado de uma Globo/SBT/Record/Band.");
                 } else {
                     let keys: Vec<String> = self.config.preferred_affiliates.keys().cloned().collect();
                     for fam in keys {
@@ -899,7 +948,7 @@ impl IptvApp {
                     ui.add_space(10.0);
                     if ui
                         .button(format!(
-                            "👁 Restaurar {} categorias ocultas",
+                            "Restaurar {} categorias ocultas",
                             self.config.hidden_categories.len()
                         ))
                         .clicked()
@@ -911,14 +960,14 @@ impl IptvApp {
 
                 ui.add_space(12.0);
                 ui.horizontal_wrapped(|ui| {
-                    if ui.button("📱 Parear / Sincronizar QR Code").clicked() {
+                    if ui.button("[QR] Parear / Sincronizar").clicked() {
                         open_qr = true;
                     }
-                    if ui.button("🔄 Checar Atualização Windows").clicked() {
+                    if ui.button("Checar Atualização Windows").clicked() {
                         self.trigger_update_check();
                         self.status_line = "Verificando nova versão Windows no GitHub...".to_string();
                     }
-                    if ui.button("🚪 Trocar Servidor / Sair").clicked() {
+                    if ui.button("Trocar Servidor / Sair").clicked() {
                         self.player.stop();
                         self.show_login = true;
                         self.show_settings = false;
@@ -977,11 +1026,11 @@ impl eframe::App for IptvApp {
                     ui.separator();
 
                     for (tab, label) in [
-                        (SectionTab::Live, "📺 Ao Vivo"),
-                        (SectionTab::Movies, "🎬 Filmes"),
-                        (SectionTab::Series, "🎞️ Séries"),
-                        (SectionTab::Favorites, "⭐ Favoritos"),
-                        (SectionTab::History, "🕒 Recentes"),
+                        (SectionTab::Live, "Ao Vivo"),
+                        (SectionTab::Movies, "Filmes"),
+                        (SectionTab::Series, "Séries"),
+                        (SectionTab::Favorites, "Favoritos"),
+                        (SectionTab::History, "Recentes"),
                     ] {
                         if ui.selectable_label(self.active_tab == tab, label).clicked() {
                             self.active_tab = tab;
@@ -990,25 +1039,25 @@ impl eframe::App for IptvApp {
                     }
 
                     ui.separator();
-                    ui.label("🔍");
+                    ui.label("Buscar:");
                     ui.add_sized(
                         [220.0, 24.0],
                         egui::TextEdit::singleline(&mut self.search_query)
                             .hint_text("Buscar canal, filme ou série..."),
                     );
-                    if !self.search_query.is_empty() && ui.small_button("✖").clicked() {
+                    if !self.search_query.is_empty() && ui.small_button("X").clicked() {
                         self.search_query.clear();
                     }
 
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("⚙").on_hover_text("Configurações").clicked() {
+                        if ui.button("Config").on_hover_text("Configurações").clicked() {
                             self.show_settings = !self.show_settings;
                         }
-                        if ui.button("📱 QR").on_hover_text("Sincronizar com Celular via QR Code").clicked() {
+                        if ui.button("QR Code").on_hover_text("Sincronizar com Celular via QR Code").clicked() {
                             self.open_qr_pairing(ctx);
                         }
                         if ui
-                            .add_enabled(!self.is_busy, egui::Button::new("🔄 Sincronizar"))
+                            .add_enabled(!self.is_busy, egui::Button::new("Sincronizar"))
                             .clicked()
                         {
                             if let Some(creds) = self.config.creds.clone() {
@@ -1033,7 +1082,7 @@ impl eframe::App for IptvApp {
                     ui.horizontal(|ui| {
                         ui.label(
                             egui::RichText::new(format!(
-                                "⬇ Nova versão Windows disponível: v{}",
+                                "Nova versão Windows disponível: v{}",
                                 upd.version
                             ))
                             .strong()
@@ -1053,7 +1102,7 @@ impl eframe::App for IptvApp {
                     if let Some(deadline) = self.sleep_deadline {
                         let rem = deadline.saturating_duration_since(Instant::now()).as_secs() / 60;
                         ui.separator();
-                        ui.label(egui::RichText::new(format!("⏱ Sleep: {}m", rem + 1)).small().color(p.accent));
+                        ui.label(egui::RichText::new(format!("Sleep: {}m", rem + 1)).small().color(p.accent));
                     }
                     if let Some(live_id) = &self.selected_live_id {
                         let epg = self.epg_by_channel.get(live_id).or_else(|| {
@@ -1121,7 +1170,7 @@ impl eframe::App for IptvApp {
                                 self.selected_category_id = cid.clone();
                             }
                             resp.context_menu(|ui| {
-                                if ui.button("👁 Ocultar categoria").clicked() {
+                                if ui.button("Ocultar categoria").clicked() {
                                     hide_cat_id = Some(cid.clone());
                                     ui.close_menu();
                                 }
@@ -1185,7 +1234,7 @@ impl eframe::App for IptvApp {
                                 .show(ui, |ui| {
                                     ui.horizontal(|ui| {
                                         let play_label = match item.kind {
-                                            StreamKind::Series => "📂 Abrir",
+                                            StreamKind::Series => "Abrir",
                                             _ => "▶ Assistir",
                                         };
                                         if ui.small_button(play_label).clicked() {
@@ -1228,9 +1277,9 @@ impl eframe::App for IptvApp {
 
                                                 if let Some(fam) = fam_opt {
                                                     let pin_txt = if is_pinned {
-                                                        "📌 Filial Fixa"
+                                                        "Filial Fixa"
                                                     } else {
-                                                        "📌 Fixar Filial"
+                                                        "Fixar Filial"
                                                     };
                                                     if ui
                                                         .small_button(pin_txt)
@@ -1250,7 +1299,7 @@ impl eframe::App for IptvApp {
 
                                                 if !item.rating.is_empty() && item.rating != "0" {
                                                     ui.label(
-                                                        egui::RichText::new(format!("⭐ {}", item.rating))
+                                                        egui::RichText::new(format!("Nota {}", item.rating))
                                                             .small()
                                                             .color(p.muted),
                                                     );

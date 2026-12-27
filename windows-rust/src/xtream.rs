@@ -1,6 +1,6 @@
 use crate::models::{
     normalize_search, AccountStatus, CatalogCache, Category, Credentials, EpgEntry, EpisodeItem,
-    ImdbInfo, StreamItem, StreamKind, WinUpdateInfo,
+    ImdbInfo, StreamItem, StreamKind, WinUpdateInfo, M3U_USER_SENTINEL,
 };
 use base64::Engine;
 use chrono::{Local, TimeZone};
@@ -10,15 +10,13 @@ use serde_json::Value;
 use std::collections::HashMap;
 use std::time::Duration;
 
-/// Matches Android OkHttp client headers & HTTP/1.1 behavior so IPTV panels
-/// (Nginx/Cloudflare/Xtream) never reject requests with HTTP 400.
-pub fn build_client() -> Client {
+pub fn build_client_with_ua(ua: &str) -> Client {
     let mut headers = HeaderMap::new();
     headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
 
     Client::builder()
         .timeout(Duration::from_secs(25))
-        .user_agent("okhttp/4.12.0")
+        .user_agent(ua)
         .default_headers(headers)
         .http1_only()
         .danger_accept_invalid_certs(true)
@@ -27,13 +25,22 @@ pub fn build_client() -> Client {
         .unwrap_or_else(|_| Client::new())
 }
 
-fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> String {
-    let mut url = format!(
-        "{}/player_api.php?username={}&password={}",
-        creds.clean_server(),
-        creds.username.trim(),
-        creds.password.trim()
-    );
+pub fn build_client() -> Client {
+    build_client_with_ua("okhttp/4.12.0")
+}
+
+fn api_url_encoded(creds: &Credentials, action: Option<&str>, extra: Option<&str>, encode_creds: bool) -> String {
+    let u = if encode_creds {
+        urlencoding::encode(creds.username.trim()).into_owned()
+    } else {
+        creds.username.trim().to_string()
+    };
+    let p = if encode_creds {
+        urlencoding::encode(creds.password.trim()).into_owned()
+    } else {
+        creds.password.trim().to_string()
+    };
+    let mut url = format!("{}/player_api.php?username={u}&password={p}", creds.clean_server());
     if let Some(act) = action {
         url.push_str("&action=");
         url.push_str(act);
@@ -45,6 +52,10 @@ fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> St
     url
 }
 
+fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> String {
+    api_url_encoded(creds, action, extra, true)
+}
+
 fn val_str(v: &Value, key: &str) -> String {
     match v.get(key) {
         Some(Value::String(s)) => s.clone(),
@@ -53,47 +64,8 @@ fn val_str(v: &Value, key: &str) -> String {
     }
 }
 
-pub fn authenticate(client: &Client, creds: &Credentials) -> Result<AccountStatus, String> {
-    if creds.is_m3u() {
-        let url = creds.clean_server();
-        let resp = client
-            .get(&url)
-            .send()
-            .map_err(|e| format!("Falha ao baixar M3U: {e}"))?;
-        if !resp.status().is_success() {
-            return Err(format!("Erro HTTP {} ao baixar M3U", resp.status().as_u16()));
-        }
-        let text = resp
-            .text()
-            .map_err(|e| format!("Erro lendo M3U: {e}"))?;
-        if !text.to_ascii_uppercase().contains("#EXTM3U") && !text.to_ascii_uppercase().contains("#EXTINF") {
-            return Err("A URL informada não parece ser uma lista M3U válida.".to_string());
-        }
-        return Ok(AccountStatus {
-            status: "M3U".to_string(),
-            exp_label: "Lista M3U".to_string(),
-            active_cons: "1".to_string(),
-            max_cons: "1".to_string(),
-        });
-    }
-
-    let url = api_url(creds, None, None);
-    let resp = client
-        .get(&url)
-        .send()
-        .map_err(|e| format!("Falha de conexão: {e}"))?;
-    let status_code = resp.status();
-    let body = resp.text().unwrap_or_default();
-
-    if !status_code.is_success() {
-        let snippet: String = body.trim().chars().take(90).collect();
-        if snippet.is_empty() {
-            return Err(format!("Servidor retornou HTTP {}", status_code.as_u16()));
-        }
-        return Err(format!("Servidor retornou HTTP {} ({})", status_code.as_u16(), snippet));
-    }
-
-    let root: Value = serde_json::from_str(&body)
+fn parse_xtream_auth_body(body: &str) -> Result<AccountStatus, String> {
+    let root: Value = serde_json::from_str(body)
         .map_err(|e| format!("Resposta inválida do servidor: {e}"))?;
 
     let user_info = root
@@ -128,6 +100,158 @@ pub fn authenticate(client: &Client, creds: &Credentials) -> Result<AccountStatu
         active_cons: if active_cons.is_empty() { "0".to_string() } else { active_cons },
         max_cons: if max_cons.is_empty() { "1".to_string() } else { max_cons },
     })
+}
+
+/// Authenticates against Xtream Codes (or M3U).
+/// Automatically retries across multiple User-Agents, encoding modes, and HTTPS fallback
+/// if the panel returns HTTP 400/403. Returns the working Credentials + AccountStatus.
+pub fn authenticate(client: &Client, creds: &Credentials) -> Result<(Credentials, AccountStatus), String> {
+    if creds.is_m3u() {
+        let url = creds.clean_server();
+        let resp = client
+            .get(&url)
+            .send()
+            .map_err(|e| format!("Falha ao baixar M3U: {e}"))?;
+        if !resp.status().is_success() {
+            return Err(format!("Erro HTTP {} ao baixar M3U", resp.status().as_u16()));
+        }
+        let text = resp
+            .text()
+            .map_err(|e| format!("Erro lendo M3U: {e}"))?;
+        if !text.to_ascii_uppercase().contains("#EXTM3U") && !text.to_ascii_uppercase().contains("#EXTINF") {
+            return Err("A URL informada não parece ser uma lista M3U válida.".to_string());
+        }
+        return Ok((
+            creds.clone(),
+            AccountStatus {
+                status: "M3U".to_string(),
+                exp_label: "Lista M3U".to_string(),
+                active_cons: "1".to_string(),
+                max_cons: "1".to_string(),
+            },
+        ));
+    }
+
+    let mut attempts: Vec<(Credentials, &str, bool)> = vec![
+        (creds.clone(), "okhttp/4.12.0", true),
+        (
+            creds.clone(),
+            "Mozilla/5.0 (Linux; Android 13; Pixel 7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36",
+            true,
+        ),
+        (creds.clone(), "IPTVSmartersPlayer", false),
+        (creds.clone(), "Dalvik/2.1.0 (Linux; U; Android 12)", true),
+    ];
+
+    // If user typed http:// without an explicit port, also try https:// fallback
+    let clean = creds.clean_server();
+    if let Some(rest) = clean.strip_prefix("http://") {
+        if !rest.contains(':') {
+            let mut https_creds = creds.clone();
+            https_creds.server = format!("https://{rest}");
+            attempts.push((https_creds, "okhttp/4.12.0", true));
+        }
+    }
+
+    let mut last_err = String::from("Falha desconhecida no login.");
+
+    for (try_creds, ua, encode_creds) in attempts {
+        let c = build_client_with_ua(ua);
+        let url = api_url_encoded(&try_creds, None, None, encode_creds);
+        match c.get(&url).send() {
+            Ok(resp) => {
+                let code = resp.status();
+                let body = resp.text().unwrap_or_default();
+                if code.is_success() {
+                    match parse_xtream_auth_body(&body) {
+                        Ok(st) => return Ok((try_creds, st)),
+                        Err(e) => return Err(e),
+                    }
+                } else {
+                    let snippet: String = body.trim().chars().take(90).collect();
+                    last_err = if snippet.is_empty() {
+                        format!("Servidor retornou HTTP {}", code.as_u16())
+                    } else {
+                        format!("Servidor retornou HTTP {} ({})", code.as_u16(), snippet)
+                    };
+                    // Retry next strategy only on 400 / 403 / 405 / 406
+                    let num = code.as_u16();
+                    if num != 400 && num != 403 && num != 405 && num != 406 {
+                        return Err(last_err);
+                    }
+                }
+            }
+            Err(e) => {
+                last_err = format!("Falha de conexão: {e}");
+            }
+        }
+    }
+
+    Err(format!(
+        "{last_err} — Confira URL (com porta se houver), usuário e senha."
+    ))
+}
+
+/// Pulls account + favorites directly from Android TV Box / Mobile app's QR Code URL
+/// using an outbound HTTP GET (never blocked by Windows Firewall).
+pub fn pull_from_android_qr(client: &Client, raw_url: &str) -> Result<(Credentials, Vec<String>), String> {
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("Cole o endereço exibido no QR Code da TV ou do Celular.".to_string());
+    }
+    let export_url = if trimmed.contains("/pair?") {
+        trimmed.replacen("/pair?", "/export?", 1)
+    } else {
+        trimmed.to_string()
+    };
+    let resp = client
+        .get(&export_url)
+        .send()
+        .map_err(|e| format!("Não foi possível conectar ao celular/TV: {e}"))?;
+    if !resp.status().is_success() {
+        return Err(format!("Celular/TV retornou HTTP {}", resp.status().as_u16()));
+    }
+    let obj: Value = resp
+        .json()
+        .map_err(|e| format!("Resposta inválida do pareamento: {e}"))?;
+
+    let s = |k: &str| obj.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mode = s("mode");
+    let server = s("server");
+    let username = s("username");
+    let password = s("password");
+
+    let mut favs = Vec::new();
+    if let Some(arr) = obj
+        .get("sync_data")
+        .and_then(|sd| sd.get("favorites"))
+        .and_then(|f| f.as_array())
+    {
+        for el in arr {
+            if let Some(id) = el.as_str() {
+                favs.push(id.to_string());
+            } else if let Some(n) = el.as_i64() {
+                favs.push(n.to_string());
+            }
+        }
+    }
+
+    let creds = if mode == "m3u" || username == M3U_USER_SENTINEL {
+        if server.is_empty() {
+            return Err("Nenhuma conta M3U encontrada no aparelho.".to_string());
+        }
+        Credentials::for_m3u(server)
+    } else if !server.is_empty() && !username.is_empty() && !password.is_empty() {
+        Credentials {
+            server,
+            username,
+            password,
+        }
+    } else {
+        return Err("Nenhuma conta encontrada no aparelho.".to_string());
+    };
+
+    Ok((creds, favs))
 }
 
 fn fetch_categories(client: &Client, creds: &Credentials, action: &str) -> Vec<Category> {
@@ -421,7 +545,6 @@ fn format_epg_time(ts_str: &str, fallback_str: &str) -> String {
     String::new()
 }
 
-/// Public IMDb Suggestion API lookup for Movies, Series, and Live TV programs.
 pub fn fetch_imdb_info(client: &Client, query: &str) -> Result<ImdbInfo, String> {
     let clean = query
         .split('(')
@@ -475,7 +598,6 @@ pub fn fetch_imdb_info(client: &Client, query: &str) -> Result<ImdbInfo, String>
     Err(format!("Nenhum resultado IMDb para \"{clean}\"."))
 }
 
-/// Checks GitHub Releases for the latest `win-v*` release (ignoring Android `v*` releases).
 pub fn check_windows_update(client: &Client, repo: &str, current_ver: &str) -> Result<Option<WinUpdateInfo>, String> {
     if repo.trim().is_empty() || !repo.contains('/') {
         return Ok(None);
