@@ -1789,16 +1789,22 @@ class MainActivity : AppCompatActivity() {
                     0 -> showMiniAudioTracksDialog()
                     1 -> showMiniSubtitleTracksDialog()
                     2 -> showMiniAspectRatioDialog()
-                    3 -> showFullDayEpgDialog(ch)
-                    4 -> binding.btnFsFav.performClick()
+                    3 -> {
+                        showFullDayEpgDialog(ch)
+                        if (isInstantFullscreen) hideFsOsd()
+                    }
+                    4 -> {
+                        binding.btnFsFav.performClick()
+                        if (isInstantFullscreen) showFsOsdTemporarily()
+                    }
                     5 -> {
                         exitInstantLiveFullscreen(keepPlaying = true)
                         openFullPlayer(ch)
                     }
                 }
             }
-            .setNegativeButton("Fechar") { _, _ -> showFsOsdTemporarily() }
-            .setOnCancelListener { showFsOsdTemporarily() }
+            .setNegativeButton("Fechar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
+            .setOnCancelListener { if (isInstantFullscreen) showFsOsdTemporarily() }
             .show()
     }
 
@@ -1807,6 +1813,7 @@ class MainActivity : AppCompatActivity() {
         val tracks = try { mp?.audioTracks } catch (_: Throwable) { null }
         if (tracks.isNullOrEmpty()) {
             Toast.makeText(this, "Nenhuma faixa de áudio adicional disponível", Toast.LENGTH_SHORT).show()
+            if (isInstantFullscreen) hideFsOsd()
             return
         }
         val currentId = try { mp?.audioTrack ?: -1 } catch (_: Throwable) { -1 }
@@ -1825,6 +1832,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Voltar", null)
+            .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
             .show()
     }
 
@@ -1833,6 +1841,7 @@ class MainActivity : AppCompatActivity() {
         val tracks = try { mp?.spuTracks } catch (_: Throwable) { null }
         if (tracks.isNullOrEmpty()) {
             Toast.makeText(this, "Nenhuma legenda disponível neste canal", Toast.LENGTH_SHORT).show()
+            if (isInstantFullscreen) hideFsOsd()
             return
         }
         val currentId = try { mp?.spuTrack ?: -1 } catch (_: Throwable) { -1 }
@@ -1851,11 +1860,15 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Voltar", null)
+            .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
             .show()
     }
 
     private fun showMiniAspectRatioDialog() {
-        val mp = miniPlayer ?: return
+        val mp = miniPlayer ?: run {
+            if (isInstantFullscreen) hideFsOsd()
+            return
+        }
         val labels = arrayOf("Ajustar (Padrão)", "Preencher Tela (Zoom)", "16:9", "4:3", "Original")
         val scales = arrayOf(
             VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT,
@@ -1875,6 +1888,7 @@ class MainActivity : AppCompatActivity() {
                 }
             }
             .setNegativeButton("Voltar", null)
+            .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
             .show()
     }
 
