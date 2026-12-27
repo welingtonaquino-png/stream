@@ -3,6 +3,7 @@ package com.streamx.lite.ui
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
+import androidx.recyclerview.widget.LinearLayoutManager
 import androidx.recyclerview.widget.RecyclerView
 import coil.load
 import com.streamx.lite.R
@@ -23,6 +24,9 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.ConcurrentHashMap
 
 class CategoryAdapter(
     private val onSelect: (CategoryItem) -> Unit,
@@ -74,22 +78,136 @@ class QuickChannelAdapter(
     private val scope: CoroutineScope,
     private val repo: XtreamRepository,
     private val creds: Credentials,
-    private val items: List<StreamItem>,
+    items: List<StreamItem>,
     private var activeId: String,
     private val onPick: (StreamItem) -> Unit,
     private val onLongClickFav: (StreamItem) -> Unit
 ) : RecyclerView.Adapter<QuickChannelAdapter.VH>() {
 
-    private val activeJobs = ArrayList<Job>()
+    private val itemList = ArrayList<StreamItem>(items)
+    private val activeJobs = ConcurrentHashMap.newKeySet<Job>()
+    private val epgLimiter = Semaphore(1)
+    private var settleJob: Job? = null
+    private var attachedRv: RecyclerView? = null
 
-    fun cancelPendingLoads() {
+    @Volatile
+    private var bindGeneration = 0
+
+    @Volatile
+    private var lastScrollAtMs = 0L
+
+    @Volatile
+    private var scrollingFast = false
+
+    private val scrollListener = object : RecyclerView.OnScrollListener() {
+        override fun onScrollStateChanged(recyclerView: RecyclerView, newState: Int) {
+            if (newState != RecyclerView.SCROLL_STATE_IDLE) {
+                markScrolling()
+            } else {
+                scheduleVisibleEpgAfterSettle(420L)
+            }
+        }
+
+        override fun onScrolled(recyclerView: RecyclerView, dx: Int, dy: Int) {
+            if (dy != 0 || dx != 0) {
+                markScrolling()
+                scheduleVisibleEpgAfterSettle(450L)
+            }
+        }
+    }
+
+    override fun onAttachedToRecyclerView(recyclerView: RecyclerView) {
+        super.onAttachedToRecyclerView(recyclerView)
+        attachedRv = recyclerView
+        recyclerView.removeOnScrollListener(scrollListener)
+        recyclerView.addOnScrollListener(scrollListener)
+        scheduleVisibleEpgAfterSettle(380L)
+    }
+
+    override fun onDetachedFromRecyclerView(recyclerView: RecyclerView) {
+        recyclerView.removeOnScrollListener(scrollListener)
+        if (attachedRv == recyclerView) attachedRv = null
+        cancelPendingLoads()
+        super.onDetachedFromRecyclerView(recyclerView)
+    }
+
+    fun notifyKeyScroll() {
+        markScrolling()
+        scheduleVisibleEpgAfterSettle(480L)
+    }
+
+    private fun markScrolling() {
+        scrollingFast = true
+        lastScrollAtMs = android.os.SystemClock.elapsedRealtime()
+        settleJob?.cancel()
+        cancelEpgJobsOnly()
+    }
+
+    private fun cancelEpgJobsOnly() {
+        bindGeneration++
         for (j in activeJobs) j.cancel()
         activeJobs.clear()
     }
 
-    inner class VH(val binding: ItemQuickChannelBinding) : RecyclerView.ViewHolder(binding.root) {
-        var epgJob: Job? = null
+    fun updateItems(newItems: List<StreamItem>, newActiveId: String) {
+        cancelPendingLoads()
+        scrollingFast = true
+        lastScrollAtMs = android.os.SystemClock.elapsedRealtime()
+        activeId = newActiveId
+        itemList.clear()
+        itemList.addAll(newItems)
+        notifyDataSetChanged()
+        scheduleVisibleEpgAfterSettle(420L)
     }
+
+    fun cancelPendingLoads() {
+        settleJob?.cancel()
+        settleJob = null
+        cancelEpgJobsOnly()
+    }
+
+    private fun scheduleVisibleEpgAfterSettle(delayMs: Long) {
+        settleJob?.cancel()
+        settleJob = scope.launch {
+            delay(delayMs)
+            val elapsed = android.os.SystemClock.elapsedRealtime() - lastScrollAtMs
+            if (elapsed < 380L) {
+                delay(400L - elapsed)
+            }
+            scrollingFast = false
+            loadVisibleRowsEpg()
+        }
+    }
+
+    private fun loadVisibleRowsEpg() {
+        val rv = attachedRv ?: return
+        val lm = rv.layoutManager as? LinearLayoutManager ?: return
+        val first = lm.findFirstVisibleItemPosition()
+        val last = lm.findLastVisibleItemPosition()
+        if (first < 0 || last < first) return
+
+        val gen = bindGeneration
+        val job = scope.launch {
+            for (pos in first..last) {
+                if (gen != bindGeneration || scrollingFast) return@launch
+                val item = itemList.getOrNull(pos) ?: continue
+                if (repo.getCachedEpg(item.streamId) != null) continue
+                val epg = epgLimiter.withPermit {
+                    if (gen != bindGeneration || scrollingFast) return@withPermit null
+                    repo.getShortEpgNowNext(creds, item.streamId)
+                } ?: continue
+                if (gen != bindGeneration || scrollingFast) return@launch
+                val vh = rv.findViewHolderForAdapterPosition(pos) as? VH
+                if (vh != null && vh.bindingAdapterPosition == pos) {
+                    bindEpg(vh.binding, epg)
+                }
+            }
+        }
+        activeJobs.add(job)
+        job.invokeOnCompletion { activeJobs.remove(job) }
+    }
+
+    inner class VH(val binding: ItemQuickChannelBinding) : RecyclerView.ViewHolder(binding.root)
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemQuickChannelBinding.inflate(LayoutInflater.from(parent.context), parent, false)
@@ -97,8 +215,7 @@ class QuickChannelAdapter(
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
-        val item = items[position]
-        holder.epgJob?.cancel()
+        val item = itemList[position]
 
         val isActive = item.streamId == activeId
         holder.binding.root.isSelected = isActive
@@ -124,19 +241,7 @@ class QuickChannelAdapter(
         } else {
             holder.binding.tvQuickEpg.text = "Ao vivo"
             holder.binding.tvQuickTime.text = ""
-            holder.binding.progressQuickEpg.visibility = View.GONE
-
-            val job = scope.launch {
-                delay(260L)
-                if (holder.bindingAdapterPosition != position) return@launch
-                val epg = repo.getShortEpgNowNext(creds, item.streamId)
-                if (holder.bindingAdapterPosition == position) {
-                    bindEpg(holder.binding, epg)
-                }
-            }
-            holder.epgJob = job
-            activeJobs.add(job)
-            job.invokeOnCompletion { activeJobs.remove(job) }
+            holder.binding.progressQuickEpg.visibility = View.INVISIBLE
         }
 
         holder.binding.root.setOnClickListener {
@@ -150,12 +255,6 @@ class QuickChannelAdapter(
         }
     }
 
-    override fun onViewRecycled(holder: VH) {
-        holder.epgJob?.cancel()
-        holder.epgJob = null
-        super.onViewRecycled(holder)
-    }
-
     private fun bindEpg(b: ItemQuickChannelBinding, epg: EpgNowNext) {
         val now = epg.now
         if (now != null) {
@@ -166,11 +265,11 @@ class QuickChannelAdapter(
         } else {
             b.tvQuickEpg.text = "Programação ao vivo"
             b.tvQuickTime.text = ""
-            b.progressQuickEpg.visibility = View.GONE
+            b.progressQuickEpg.visibility = View.INVISIBLE
         }
     }
 
-    override fun getItemCount(): Int = items.size
+    override fun getItemCount(): Int = itemList.size
 }
 
 class ChannelGuideAdapter(

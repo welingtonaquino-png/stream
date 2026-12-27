@@ -115,6 +115,8 @@ class MainActivity : AppCompatActivity() {
     private var isInstantFullscreen: Boolean = false
     private var fsOsdOpenedAtMs = 0L
     private var suppressNextCenterUp = false
+    private var sideGuideLoadJob: Job? = null
+    private var miniSideGuideAdapter: QuickChannelAdapter? = null
     private var fsOsdHideJob: Job? = null
     private var fsZapJob: Job? = null
     private var clockJob: Job? = null
@@ -1886,11 +1888,16 @@ class MainActivity : AppCompatActivity() {
         val activeCatIdx = liveCats.indexOfFirst { it.id == selectedCategoryId }.coerceAtLeast(0)
         sideGuideCatIndex = activeCatIdx
         binding.miniSideGuide.visibility = View.VISIBLE
-        loadMiniSideGuideCategory(liveCats.getOrNull(sideGuideCatIndex)?.id ?: "ALL", liveCats.getOrNull(sideGuideCatIndex)?.name ?: "Todos os Canais")
+        loadMiniSideGuideCategory(
+            catId = liveCats.getOrNull(sideGuideCatIndex)?.id ?: "ALL",
+            catName = liveCats.getOrNull(sideGuideCatIndex)?.name ?: "Todos os Canais",
+            debounceMs = 0L
+        )
     }
 
     private fun closeMiniSideGuide() {
-        (binding.rvMiniSideGuide.adapter as? QuickChannelAdapter)?.cancelPendingLoads()
+        sideGuideLoadJob?.cancel()
+        miniSideGuideAdapter?.cancelPendingLoads()
         binding.miniSideGuide.visibility = View.GONE
     }
 
@@ -1899,47 +1906,60 @@ class MainActivity : AppCompatActivity() {
         if (liveCats.isEmpty()) return
         sideGuideCatIndex = (sideGuideCatIndex + delta + liveCats.size) % liveCats.size
         val cat = liveCats[sideGuideCatIndex]
-        loadMiniSideGuideCategory(cat.id, cat.name)
+        loadMiniSideGuideCategory(cat.id, cat.name, debounceMs = 150L)
     }
 
-    private fun loadMiniSideGuideCategory(catId: String, catName: String) {
+    private fun loadMiniSideGuideCategory(catId: String, catName: String, debounceMs: Long = 0L) {
         binding.tvSideGuideCat.text = catName.uppercase()
-        lifecycleScope.launch {
+        sideGuideLoadJob?.cancel()
+        miniSideGuideAdapter?.cancelPendingLoads()
+        sideGuideLoadJob = lifecycleScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
             val list = withContext(Dispatchers.IO) {
                 db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0)
             }
+            if (binding.miniSideGuide.visibility != View.VISIBLE) return@launch
             val activeId = previewChannel?.streamId.orEmpty()
-            binding.rvMiniSideGuide.adapter = QuickChannelAdapter(
-                scope = lifecycleScope,
-                repo = repo,
-                creds = creds,
-                items = list,
-                activeId = activeId,
-                onPick = { picked ->
-                    previewChannel = picked
-                    focusedChannel = picked
-                    channelGuideAdapter.setActiveStream(picked.streamId)
-                    timelineEpgAdapter.setActiveStream(picked.streamId)
-                    updatePreviewPanelInfo(picked, repo.getCachedEpg(picked.streamId))
-                    updateFsOsdInfo(picked, repo.getCachedEpg(picked.streamId))
-                    playInMiniPlayer(picked)
-                    closeMiniSideGuide()
-                    showFsOsdTemporarily()
-                },
-                onLongClickFav = { picked ->
-                    lifecycleScope.launch(Dispatchers.IO) {
-                        val nowFav = db.toggleFavorite(picked.streamId, picked.type)
-                        withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", Toast.LENGTH_SHORT).show()
+            val adapter = miniSideGuideAdapter
+            if (adapter == null) {
+                val created = QuickChannelAdapter(
+                    scope = lifecycleScope,
+                    repo = repo,
+                    creds = creds,
+                    items = list,
+                    activeId = activeId,
+                    onPick = { picked ->
+                        previewChannel = picked
+                        focusedChannel = picked
+                        channelGuideAdapter.setActiveStream(picked.streamId)
+                        timelineEpgAdapter.setActiveStream(picked.streamId)
+                        updatePreviewPanelInfo(picked, repo.getCachedEpg(picked.streamId))
+                        updateFsOsdInfo(picked, repo.getCachedEpg(picked.streamId))
+                        playInMiniPlayer(picked)
+                        closeMiniSideGuide()
+                        showFsOsdTemporarily()
+                    },
+                    onLongClickFav = { picked ->
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val nowFav = db.toggleFavorite(picked.streamId, picked.type)
+                            withContext(Dispatchers.Main) {
+                                Toast.makeText(this@MainActivity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", Toast.LENGTH_SHORT).show()
+                            }
                         }
                     }
-                }
-            )
+                )
+                miniSideGuideAdapter = created
+                binding.rvMiniSideGuide.adapter = created
+            } else {
+                adapter.updateItems(list, activeId)
+            }
             val idx = list.indexOfFirst { it.streamId == activeId }.coerceAtLeast(0)
             val lm = binding.rvMiniSideGuide.layoutManager as? LinearLayoutManager
             lm?.scrollToPositionWithOffset(idx, 100)
             binding.rvMiniSideGuide.post {
-                binding.rvMiniSideGuide.findViewHolderForAdapterPosition(idx)?.itemView?.requestFocus()
+                if (binding.miniSideGuide.visibility == View.VISIBLE) {
+                    binding.rvMiniSideGuide.findViewHolderForAdapterPosition(idx)?.itemView?.requestFocus()
+                }
             }
         }
     }
@@ -2027,6 +2047,9 @@ class MainActivity : AppCompatActivity() {
 
             if (binding.miniSideGuide.visibility == View.VISIBLE) {
                 when (event.keyCode) {
+                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        miniSideGuideAdapter?.notifyKeyScroll()
+                    }
                     KeyEvent.KEYCODE_DPAD_RIGHT -> {
                         if (currentFocus?.id != binding.btnSideCatPrev.id && currentFocus?.id != binding.btnSideCatNext.id) {
                             cycleSideGuideCategory(+1)
