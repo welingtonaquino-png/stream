@@ -217,6 +217,14 @@ class PrefsManager(context: Context) {
         prefs.edit().putInt("vod_audio_output_mode", mode.coerceIn(0, 3)).apply()
     }
 
+    // Live TV channel quality filter & anti-duplicate mode:
+    // 0 = Todas (sem filtro), 1 = Melhor qualidade (sem repetidos),
+    // 2 = Somente 4K, 3 = Somente Full HD, 4 = Somente HD, 5 = Somente SD
+    fun getLiveQualityFilter(): Int = prefs.getInt("live_quality_filter", 0)
+    fun setLiveQualityFilter(mode: Int) {
+        prefs.edit().putInt("live_quality_filter", mode.coerceIn(0, 5)).apply()
+    }
+
     // External Brazilian XMLTV EPG Fallback (epgshare01 BR1 + EPG-Scrapper-BR + optional custom URL)
     fun isExternalEpgEnabled(): Boolean = prefs.getBoolean("external_epg_enabled", true)
     fun setExternalEpgEnabled(enabled: Boolean) {

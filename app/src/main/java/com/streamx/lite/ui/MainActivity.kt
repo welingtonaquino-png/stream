@@ -605,7 +605,10 @@ class MainActivity : AppCompatActivity() {
         binding.tabContinue.visibility = topTabVis
         val showSort = !favoritesMode && !continueMode && !guideMode && (currentType == StreamType.VOD || currentType == StreamType.SERIES)
         binding.btnSort.visibility = if (showSort) View.VISIBLE else View.GONE
-        binding.btnRecentChannels.visibility = if (!favoritesMode && !continueMode && currentType == StreamType.LIVE) View.VISIBLE else View.GONE
+        binding.btnRecentChannels.visibility = View.GONE
+        val showQuality = !favoritesMode && !continueMode && currentType == StreamType.LIVE
+        binding.btnQualityFilter.visibility = if (showQuality) View.VISIBLE else View.GONE
+        binding.btnQualityFilter.text = qualityFilterShortLabel(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
 
         if (gridMode) {
@@ -980,7 +983,8 @@ class MainActivity : AppCompatActivity() {
         }
 
         binding.btnSync.setOnClickListener { runSync() }
-        binding.btnSettings.setOnClickListener { showSettingsDialog() }
+        binding.btnQualityFilter.setOnClickListener { showLiveQualityFilterDialog() }
+        binding.btnSettings.setOnClickListener { showQuickMainMenuDialog() }
         binding.btnUpdate.setOnClickListener {
             updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
         }
@@ -1083,6 +1087,74 @@ class MainActivity : AppCompatActivity() {
                 .setPositiveButton("Fechar", null)
                 .show()
         }
+    }
+
+    private fun qualityFilterShortLabel(mode: Int): String = when (mode) {
+        1 -> "Melhor (1x)"
+        2 -> "Só 4K"
+        3 -> "Só Full HD"
+        4 -> "Só HD"
+        5 -> "Só SD"
+        else -> "Qualidade: Todas"
+    }
+
+    private fun showLiveQualityFilterDialog() {
+        val current = prefs.getLiveQualityFilter()
+        val options = arrayOf(
+            "Todas as qualidades (sem filtro)",
+            "Melhor qualidade (sem canais repetidos)",
+            "Somente 4K / UHD (sem repetidos)",
+            "Somente Full HD / FHD (sem repetidos)",
+            "Somente HD (sem repetidos)",
+            "Somente SD (sem repetidos)"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Qualidade dos Canais ao Vivo")
+            .setSingleChoiceItems(options, current) { dialog, which ->
+                prefs.setLiveQualityFilter(which)
+                binding.btnQualityFilter.text = qualityFilterShortLabel(which)
+                dialog.dismiss()
+                Toast.makeText(this, "Filtro: ${qualityFilterShortLabel(which)}", Toast.LENGTH_SHORT).show()
+                resetAndLoadStreams()
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun showQuickMainMenuDialog() {
+        val items = arrayOf(
+            "Qualidade dos Canais: ${qualityFilterShortLabel(prefs.getLiveQualityFilter())}",
+            "Canais Recentes",
+            "Busca Global (Tudo): ${if (globalSearchMode) "Ativada" else "Desativada"}",
+            "Atualizar Lista (Sincronizar)",
+            "Verificar Atualização do App",
+            "Configurações Completas",
+            "Sair da Conta"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Menu Principal")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> showLiveQualityFilterDialog()
+                    1 -> showRecentChannelsDialog()
+                    2 -> {
+                        globalSearchMode = !globalSearchMode
+                        binding.btnGlobalSearch.isSelected = globalSearchMode
+                        Toast.makeText(
+                            this,
+                            if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)" else "Busca na aba atual",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                        if (searchQuery.isNotBlank()) resetAndLoadStreams()
+                    }
+                    3 -> runSync()
+                    4 -> updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
+                    5 -> showSettingsDialog()
+                    6 -> binding.btnLogout.performClick()
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
     }
 
     private fun showSettingsDialog() {
@@ -1874,7 +1946,7 @@ class MainActivity : AppCompatActivity() {
                 } else if (continueMode) {
                     db.getContinueWatchingStreams(30)
                 } else {
-                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates())
+                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates(), qualityFilter = prefs.getLiveQualityFilter())
                 }
             }
             if (!focusStreamId.isNullOrBlank()) {
@@ -1918,7 +1990,7 @@ class MainActivity : AppCompatActivity() {
         isLoadingPage = true
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates())
+                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates(), qualityFilter = prefs.getLiveQualityFilter())
             }
             if (page.isEmpty()) {
                 endReached = true
@@ -2717,7 +2789,7 @@ class MainActivity : AppCompatActivity() {
         sideGuideLoadJob = lifecycleScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val list = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0, preferredAffiliates = prefs.getAllPreferredAffiliates())
+                db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0, preferredAffiliates = prefs.getAllPreferredAffiliates(), qualityFilter = prefs.getLiveQualityFilter())
             }
             if (binding.miniSideGuide.visibility != View.VISIBLE) return@launch
             val activeId = previewChannel?.streamId.orEmpty()

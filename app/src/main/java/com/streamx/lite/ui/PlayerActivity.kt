@@ -173,7 +173,7 @@ class PlayerActivity : AppCompatActivity() {
             val rate = speedSteps[speedIdx]
             vlcPlayer?.setRate(rate)
             val label = "${rate}x"
-            binding.btnSpeed.text = "⚡ $label"
+            binding.btnSpeed.text = label
             showHudBadge("Velocidade $label")
             showOverlayTemporarily()
         }
@@ -198,11 +198,8 @@ class PlayerActivity : AppCompatActivity() {
 
         // VOD bottom + Netflix center controls
         binding.btnPlayPause.setOnClickListener { togglePlayPause() }
-        binding.btnCenterPlayPause.setOnClickListener { togglePlayPause() }
         binding.btnRew10.setOnClickListener { queueNetflixSeek(-1) }
         binding.btnFwd10.setOnClickListener { queueNetflixSeek(1) }
-        binding.btnCenterRew.setOnClickListener { queueNetflixSeek(-1) }
-        binding.btnCenterFwd.setOnClickListener { queueNetflixSeek(1) }
         binding.seekVod.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
                 if (fromUser) {
@@ -211,7 +208,7 @@ class PlayerActivity : AppCompatActivity() {
                         val target = (dur * progress) / 1000L
                         binding.tvCurrentTime.text = formatTime(target)
                         binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
-                        binding.tvSeekPreviewPill.text = "⏱ ${formatTime(target)}"
+                        binding.tvSeekPreviewPill.text = formatTime(target)
                         binding.tvSeekPreviewPill.visibility = View.VISIBLE
                     }
                 }
@@ -295,10 +292,8 @@ class PlayerActivity : AppCompatActivity() {
         binding.topOverlay.visibility = View.VISIBLE
         if (streamType != StreamType.LIVE) {
             binding.vodBottomBar.visibility = View.VISIBLE
-            binding.vodCenterControls.visibility = View.VISIBLE
         } else {
             binding.vodBottomBar.visibility = View.GONE
-            binding.vodCenterControls.visibility = View.GONE
         }
         updateCornerClockVisibility()
         overlayHideJob?.cancel()
@@ -314,7 +309,6 @@ class PlayerActivity : AppCompatActivity() {
         overlayHideJob?.cancel()
         binding.topOverlay.visibility = View.GONE
         binding.vodBottomBar.visibility = View.GONE
-        binding.vodCenterControls.visibility = View.GONE
         updateCornerClockVisibility()
     }
 
@@ -420,8 +414,7 @@ class PlayerActivity : AppCompatActivity() {
                     binding.tvCurrentTime.text = formatTime(target)
                     binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
                     val diff = target - swipeSeekStartMs
-                    val arrow = if (diff >= 0L) "⏩" else "⏪"
-                    binding.tvSeekPreviewPill.text = "$arrow ${formatTime(target)}  (${formatDeltaShort(diff)})"
+                    binding.tvSeekPreviewPill.text = "${formatTime(target)}  •  ${formatDeltaShort(diff)}"
                     binding.tvSeekPreviewPill.visibility = View.VISIBLE
                 }
                 return true
@@ -578,7 +571,7 @@ class PlayerActivity : AppCompatActivity() {
                 val curId = currentFocus?.id
                 val directScrubFocus = !overlayFocused ||
                     curId == binding.seekVod.id ||
-                    curId == binding.btnCenterPlayPause.id
+                    curId == binding.btnPlayPause.id
                 when (event.keyCode) {
                     KeyEvent.KEYCODE_DPAD_LEFT -> {
                         if (directScrubFocus) { queueNetflixSeek(-1); return true }
@@ -591,7 +584,7 @@ class PlayerActivity : AppCompatActivity() {
                     KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
                         if (binding.topOverlay.visibility != View.VISIBLE) {
                             showOverlayTemporarily()
-                            binding.btnCenterPlayPause.requestFocus()
+                            binding.btnPlayPause.requestFocus()
                             return true
                         }
                     }
@@ -627,9 +620,6 @@ class PlayerActivity : AppCompatActivity() {
             focused.id == binding.btnPlayPause.id ||
             focused.id == binding.btnRew10.id ||
             focused.id == binding.btnFwd10.id ||
-            focused.id == binding.btnCenterPlayPause.id ||
-            focused.id == binding.btnCenterRew.id ||
-            focused.id == binding.btnCenterFwd.id ||
             focused.id == binding.btnEpisodes.id ||
             focused.id == binding.btnSkipIntro.id ||
             focused.id == binding.seekVod.id ||
@@ -683,8 +673,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.seekVod.progress = ((target * 1000L) / dur).toInt().coerceIn(0, 1000)
         binding.tvCurrentTime.text = formatTime(target)
         binding.tvTotalTime.text = "-${formatTime((dur - target).coerceAtLeast(0L))}"
-        val arrow = if (totalDelta >= 0L) "⏩" else "⏪"
-        binding.tvSeekPreviewPill.text = "$arrow ${formatTime(target)}  (${formatDeltaShort(totalDelta)})"
+        binding.tvSeekPreviewPill.text = "${formatTime(target)}  •  ${formatDeltaShort(totalDelta)}"
         binding.tvSeekPreviewPill.visibility = View.VISIBLE
         overlayHideJob?.cancel()
 
@@ -720,7 +709,6 @@ class PlayerActivity : AppCompatActivity() {
     private fun updatePlayPauseIcons(playing: Boolean) {
         val icon = if (playing) "⏸" else "▶"
         binding.btnPlayPause.text = icon
-        binding.btnCenterPlayPause.text = icon
     }
 
     private fun togglePlayPause() {

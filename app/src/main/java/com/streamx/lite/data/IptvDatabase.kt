@@ -257,7 +257,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         limit: Int,
         offset: Int,
         sortAlphabetical: Boolean = false,
-        preferredAffiliates: Map<String, String> = emptyMap()
+        preferredAffiliates: Map<String, String> = emptyMap(),
+        qualityFilter: Int = 0
     ): List<StreamItem> {
         val list = ArrayList<StreamItem>(limit)
         val db = readableDatabase
@@ -285,7 +286,9 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
 
         val filterAffiliates = (type == StreamType.LIVE && !favoritesOnly && query.isBlank() && preferredAffiliates.isNotEmpty())
-        val limitClause = if (filterAffiliates) "" else "LIMIT $limit OFFSET $offset"
+        val applyQualityFilter = (type == StreamType.LIVE && !favoritesOnly && qualityFilter in 1..5)
+        val inMemoryFilter = filterAffiliates || applyQualityFilter
+        val limitClause = if (inMemoryFilter) "" else "LIMIT $limit OFFSET $offset"
         val sql = """
             SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
                    CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
@@ -305,38 +308,117 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
         val emittedFamilies = HashSet<String>()
 
+        if (!applyQualityFilter) {
+            db.rawQuery(sql, args.toTypedArray()).use { c ->
+                var skipped = 0
+                while (c.moveToNext()) {
+                    val sid = c.getString(0)
+                    val name = c.getString(1)
+                    var itemToAdd: StreamItem? = null
+                    if (filterAffiliates) {
+                        val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
+                        if (fam != null && preferredItems.containsKey(fam)) {
+                            if (!emittedFamilies.add(fam)) continue
+                            itemToAdd = preferredItems[fam]
+                        }
+                        if (skipped < offset) {
+                            skipped++
+                            continue
+                        }
+                    }
+                    list.add(
+                        itemToAdd ?: StreamItem(
+                            streamId = sid,
+                            name = name,
+                            type = c.getString(2),
+                            categoryId = c.getString(3),
+                            iconUrl = c.getString(4) ?: "",
+                            containerExtension = c.getString(5) ?: "",
+                            isFavorite = c.getInt(6) == 1
+                        )
+                    )
+                    if (filterAffiliates && list.size >= limit) break
+                }
+            }
+            return list
+        }
+
+        // Smart Quality Filter + Anti-Duplicate grouping (keeps 1 version per channel)
+        val orderedKeys = ArrayList<String>()
+        val bestByKey = HashMap<String, Pair<StreamItem, Int>>()
+        val targetTier = when (qualityFilter) {
+            2 -> 4 // 4K
+            3 -> 3 // FHD
+            4 -> 2 // HD
+            5 -> 1 // SD
+            else -> -1 // 1 = Best quality auto-dedup
+        }
+
         db.rawQuery(sql, args.toTypedArray()).use { c ->
-            var skipped = 0
             while (c.moveToNext()) {
                 val sid = c.getString(0)
                 val name = c.getString(1)
-                var itemToAdd: StreamItem? = null
+                var item = StreamItem(
+                    streamId = sid,
+                    name = name,
+                    type = c.getString(2),
+                    categoryId = c.getString(3),
+                    iconUrl = c.getString(4) ?: "",
+                    containerExtension = c.getString(5) ?: "",
+                    isFavorite = c.getInt(6) == 1
+                )
                 if (filterAffiliates) {
                     val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
                     if (fam != null && preferredItems.containsKey(fam)) {
                         if (!emittedFamilies.add(fam)) continue
-                        itemToAdd = preferredItems[fam]
-                    }
-                    if (skipped < offset) {
-                        skipped++
-                        continue
+                        item = preferredItems[fam] ?: item
                     }
                 }
-                list.add(
-                    itemToAdd ?: StreamItem(
-                        streamId = sid,
-                        name = name,
-                        type = c.getString(2),
-                        categoryId = c.getString(3),
-                        iconUrl = c.getString(4) ?: "",
-                        containerExtension = c.getString(5) ?: "",
-                        isFavorite = c.getInt(6) == 1
-                    )
-                )
-                if (filterAffiliates && list.size >= limit) break
+                val tier = detectChannelQualityTier(item.name)
+                if (targetTier > 0 && tier != targetTier) continue
+
+                val key = normalizeChannelBaseKey(item.name).ifBlank { item.streamId }
+                val existing = bestByKey[key]
+                if (existing == null) {
+                    orderedKeys.add(key)
+                    bestByKey[key] = item to tier
+                } else if (targetTier < 0 && tier > existing.second) {
+                    // Auto-best mode: upgrade duplicate to higher quality version
+                    bestByKey[key] = item to tier
+                }
             }
         }
+
+        val start = offset.coerceAtLeast(0)
+        val end = (start + limit).coerceAtMost(orderedKeys.size)
+        for (i in start until end) {
+            bestByKey[orderedKeys[i]]?.first?.let { list.add(it) }
+        }
         return list
+    }
+
+    private fun detectChannelQualityTier(rawName: String): Int {
+        val up = rawName.uppercase()
+        return when {
+            Regex("(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)").containsMatchIn(up) -> 4
+            Regex("(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)").containsMatchIn(up) -> 3
+            Regex("(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)").containsMatchIn(up) -> 2
+            Regex("(^|[^A-Z0-9])(SD|480P)([^A-Z0-9]|$)").containsMatchIn(up) -> 1
+            else -> 0
+        }
+    }
+
+    private fun normalizeChannelBaseKey(rawName: String): String {
+        var s = rawName.uppercase()
+        s = s.replace(Regex("\[(BR|PT|US|UK|ES|AR|L|D|FHD|HD|SD|4K|UHD|H265|HEVC|ALT)\]"), " ")
+        s = s.replace(Regex("\|\s*(BR|PT|US|UK|ES|AR)\s*\|"), " ")
+        s = s.replace(Regex("^(BR|PT|US|UK|ES|AR)\s*[:\-|]\s*"), " ")
+        s = s.replace(
+            Regex("(^|[^A-Z0-9])(4K|UHD|2160P|FULL\s*HD|FHD|1080P|HD|720P|SD|480P|H\.?265|HEVC|H\.?264|60FPS|ALT|BACKUP|OPC\s*\d*|OP\s*\d*|LEG|DUB)([^A-Z0-9]|$)"),
+            " "
+        )
+        s = s.replace(Regex("[¹²³\(\)\[\]\|\-_:]+"), " ")
+        return s.replace(Regex("\s+"), " ").trim()
     }
 
     fun getLiveStreamByIndex(categoryId: String?, zeroBasedIndex: Int): StreamItem? {
