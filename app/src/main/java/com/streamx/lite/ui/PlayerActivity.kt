@@ -1679,12 +1679,7 @@ class PlayerActivity : AppCompatActivity() {
                     if (isLive) {
                         handleLiveDropOrError()
                     } else {
-                        binding.tvReconnectStatus.visibility = View.GONE
-                        Toast.makeText(
-                            this@PlayerActivity,
-                            "Erro ao reproduzir vídeo. Tente 'Externo'.",
-                            Toast.LENGTH_LONG
-                        ).show()
+                        handleVodRetryOrError(mp)
                     }
                 }
             }
@@ -1708,6 +1703,37 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else {
             playUrlInVlc(activeUrl())
+        }
+    }
+
+    private fun handleVodRetryOrError(mp: VlcMediaPlayer) {
+        val curPos = try { mp.time } catch (_: Throwable) { 0L }
+        if (curPos > 5_000L) {
+            pendingResumePosMs = curPos
+        }
+        if (reconnectAttempts < 3) {
+            reconnectAttempts++
+            val backoffMs = when (reconnectAttempts) {
+                1 -> 1800L
+                2 -> 3000L
+                else -> 4500L
+            }
+            binding.tvReconnectStatus.text = "Conectando ao servidor ($reconnectAttempts/3)..."
+            binding.tvReconnectStatus.visibility = View.VISIBLE
+            reconnectJob?.cancel()
+            reconnectJob = lifecycleScope.launch {
+                delay(backoffMs)
+                if (vlcPlayer === mp) {
+                    playUrlInVlc(activeUrl())
+                }
+            }
+        } else {
+            binding.tvReconnectStatus.visibility = View.GONE
+            Toast.makeText(
+                this@PlayerActivity,
+                "Erro ao reproduzir vídeo. Tente 'Externo'.",
+                Toast.LENGTH_LONG
+            ).show()
         }
     }
 
