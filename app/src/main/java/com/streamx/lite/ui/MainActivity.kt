@@ -1242,7 +1242,7 @@ class MainActivity : AppCompatActivity() {
         lifecycleScope.launch(Dispatchers.IO) {
             try {
                 val req = okhttp3.Request.Builder().url(exportUrl).get().build()
-                val body = app.okHttpClient.newCall(req).execute().use { resp ->
+                val body = (application as StreamXApp).okHttpClient.newCall(req).execute().use { resp ->
                     if (!resp.isSuccessful) {
                         throw IllegalStateException("A TV Box não possui conta ativa ou recusou a conexão (${resp.code}).")
                     }
