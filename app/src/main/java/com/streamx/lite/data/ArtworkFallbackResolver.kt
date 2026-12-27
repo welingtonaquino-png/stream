@@ -117,6 +117,8 @@ class ArtworkFallbackResolver(
         val clean = cleanTitle(rawTitle)
         if (clean.length < 2) return null
 
+        // 0. IMDb Suggestion API (fast, vertical posters for PT-BR & EN titles)
+        fetchImdbSuggestionPoster(clean)?.let { return it }
         // 1. iTunes Store BR
         fetchItunesArtwork(clean, media = "movie", entity = "movie", country = "BR")?.let { return it }
         // 2. iTunes Store US (catches international / original English titles)
@@ -135,6 +137,8 @@ class ArtworkFallbackResolver(
         val clean = cleanTitle(rawTitle)
         if (clean.length < 2) return null
 
+        // 0. IMDb Suggestion API (fast, vertical posters for PT-BR & EN series)
+        fetchImdbSuggestionPoster(clean)?.let { return it }
         // 1. TVMaze exact match
         fetchTvMazeSingle(clean)?.let { return it }
         // 2. TVMaze fuzzy search
@@ -147,6 +151,34 @@ class ArtworkFallbackResolver(
         fetchWikipediaThumb(clean, lang = "pt")?.let { return it }
 
         return null
+    }
+
+    private fun fetchImdbSuggestionPoster(query: String): String? {
+        return try {
+            val q = URLEncoder.encode(query, "UTF-8")
+            val url = "https://v3.sg.media-imdb.com/suggestion/x/$q.json"
+            val req = Request.Builder().url(url).header("User-Agent", "Mozilla/5.0").build()
+            probeClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val body = resp.body?.string().orEmpty()
+                if (body.isBlank()) return null
+                val root = JsonParser.parseString(body).asJsonObject
+                val arr = root.getAsJsonArray("d") ?: return null
+                for (el in arr) {
+                    if (!el.isJsonObject) continue
+                    val obj = el.asJsonObject
+                    val id = obj.get("id")?.asString.orEmpty()
+                    if (!id.startsWith("tt")) continue
+                    val img = obj.getAsJsonObject("i")?.get("imageUrl")?.asString.orEmpty()
+                    if (img.startsWith("http")) {
+                        return img.replace("._V1_.", "._V1_UX300_.")
+                    }
+                }
+                null
+            }
+        } catch (_: Exception) {
+            null
+        }
     }
 
     private fun fetchItunesArtwork(query: String, media: String, entity: String, country: String): String? {

@@ -147,7 +147,7 @@ class MainActivity : AppCompatActivity() {
         val app = application as StreamXApp
         db = IptvDatabase(this)
         repo = XtreamRepository(app.okHttpClient, db)
-        artworkResolver = ArtworkFallbackResolver(app.okHttpClient, db)
+        artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         updater = AppUpdater(this, app.okHttpClient)
 
         binding = ActivityMainBinding.inflate(layoutInflater)

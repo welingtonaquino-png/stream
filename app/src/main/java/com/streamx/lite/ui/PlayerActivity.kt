@@ -1205,17 +1205,23 @@ class PlayerActivity : AppCompatActivity() {
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
                     binding.btnPlayPause.text = "⏸"
-                    try {
-                        if (mp.volume in 0..99) mp.volume = 100
-                        val tracks = mp.audioTracks?.filter { it.id != -1 }.orEmpty()
-                        if (mp.audioTrack == -1 && tracks.isNotEmpty()) {
-                            val pt = tracks.firstOrNull {
-                                val n = (it.name ?: "").lowercase()
-                                n.contains("portug") || n.contains("por") || n.contains("pt") || n.contains("bra")
+                    val ensureAudio: () -> Unit = {
+                        try {
+                            if (mp.volume in 0..99) mp.volume = 100
+                            val tracks = mp.audioTracks?.filter { it.id != -1 }.orEmpty()
+                            if (mp.audioTrack == -1 && tracks.isNotEmpty()) {
+                                val pt = tracks.firstOrNull {
+                                    val n = (it.name ?: "").lowercase()
+                                    n.contains("portug") || n.contains("por") || n.contains("pt") || n.contains("bra")
+                                }
+                                mp.audioTrack = (pt ?: tracks.first()).id
                             }
-                            mp.audioTrack = (pt ?: tracks.first()).id
+                        } catch (_: Throwable) {
                         }
-                    } catch (_: Throwable) {
+                    }
+                    ensureAudio()
+                    if (!isLive) {
+                        binding.root.postDelayed({ if (vlcPlayer === mp) ensureAudio() }, 700L)
                     }
                     if (!isLive && pendingResumePosMs > 10_000L) {
                         val resumeTarget = pendingResumePosMs

@@ -56,7 +56,7 @@ class SeriesActivity : AppCompatActivity() {
         binding.tvSeriesMeta.text = "Carregando episódios..."
 
         val app = application as StreamXApp
-        val artworkResolver = ArtworkFallbackResolver(app.okHttpClient, db)
+        val artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(seriesName, isPoster = true)
 
         fun resolveSeriesHeroCover() {

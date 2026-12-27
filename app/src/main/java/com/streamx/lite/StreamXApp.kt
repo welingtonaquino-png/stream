@@ -25,6 +25,11 @@ import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import java.io.File
 import java.lang.ref.WeakReference
 import java.util.concurrent.TimeUnit
+import android.annotation.SuppressLint
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import javax.net.ssl.SSLContext
+import javax.net.ssl.X509TrustManager
 
 class StreamXApp : Application(), ImageLoaderFactory {
 
@@ -38,6 +43,9 @@ class StreamXApp : Application(), ImageLoaderFactory {
     private var processStartMs: Long = 0L
 
     lateinit var okHttpClient: OkHttpClient
+        private set
+
+    lateinit var imageOkHttpClient: OkHttpClient
         private set
 
     // Seamless Mini-Player -> Fullscreen LibVLC handoff (zero reload)
@@ -130,7 +138,8 @@ class StreamXApp : Application(), ImageLoaderFactory {
             .followSslRedirects(true)
             .build()
 
-        try { com.streamx.lite.data.XmltvEpgFallback.init(this, okHttpClient) } catch (_: Throwable) {}
+        imageOkHttpClient = buildImageOkHttpClient(okHttpClient)
+        try { com.streamx.lite.data.XmltvEpgFallback.init(this, imageOkHttpClient) } catch (_: Throwable) {}
 
         Thread {
             try {
@@ -158,12 +167,13 @@ class StreamXApp : Application(), ImageLoaderFactory {
             else -> "16"
         }
         val subColor = if (prefs.getSubtitleColor() == 1) "16776960" else "16777215"
+        val aoutOpt = if (isLive) "--aout=android_audiotrack,opensles" else "--aout=opensles"
         val options = arrayListOf(
             "--network-caching=$cacheMs",
             "--live-caching=$cacheMs",
             "--http-reconnect",
             "--no-spdif",
-            "--aout=android_audiotrack,opensles",
+            aoutOpt,
             "--audio-language=por,pt,pt-BR,pob",
             "--freetype-rel-fontsize=$subSize",
             "--freetype-color=$subColor",
@@ -171,7 +181,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
             "--drop-late-frames",
             "--skip-frames"
         )
-        when (prefs.getAudioLevelerMode()) {
+        if (isLive) when (prefs.getAudioLevelerMode()) {
             2 -> {
                 options.add("--audio-filter=compressor:normvol")
                 options.add("--compressor-rms-peak=0.2")
@@ -257,9 +267,40 @@ class StreamXApp : Application(), ImageLoaderFactory {
         return true
     }
 
+    @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")
+    private fun buildImageOkHttpClient(base: OkHttpClient): OkHttpClient {
+        return try {
+            val tm = object : X509TrustManager {
+                override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+                override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+            }
+            val sc = try {
+                SSLContext.getInstance("TLSv1.2")
+            } catch (_: Exception) {
+                SSLContext.getInstance("TLS")
+            }
+            sc.init(null, arrayOf(tm), SecureRandom())
+            base.newBuilder()
+                .sslSocketFactory(sc.socketFactory, tm)
+                .hostnameVerifier { _, _ -> true }
+                .connectTimeout(10, TimeUnit.SECONDS)
+                .readTimeout(15, TimeUnit.SECONDS)
+                .addInterceptor { chain ->
+                    val req = chain.request().newBuilder()
+                        .header("User-Agent", "Mozilla/5.0 (Linux; Android 12) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36")
+                        .build()
+                    chain.proceed(req)
+                }
+                .build()
+        } catch (_: Throwable) {
+            base
+        }
+    }
+
     override fun newImageLoader(): ImageLoader {
         return ImageLoader.Builder(this)
-            .okHttpClient(okHttpClient)
+            .okHttpClient(imageOkHttpClient)
             .bitmapConfig(Bitmap.Config.RGB_565)
             .allowHardware(false)
             .memoryCache {
