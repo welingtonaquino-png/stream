@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 3.0.1). Deixe vazio para usar 3.0.<build>"
+        description: "Versão da Release (ex: 5.2.8). Deixe vazio para ler automaticamente do app/build.gradle.kts"
         required: false
         default: ""
 
@@ -36,15 +36,29 @@ jobs:
       - name: Resolve version
         id: ver
         run: |
+          GRADLE_VER=$(python3 -c 'import re; s=open("app/build.gradle.kts").read(); m=re.search(r"appVersionName.*?\?:\s*\"([^\"]+)\"", s); print(m.group(1) if m else "")')
+          GRADLE_CODE=$(python3 -c 'import re; s=open("app/build.gradle.kts").read(); m=re.search(r"appVersionCode.*?\?:\s*([0-9]+)", s); print(m.group(1) if m else "")')
+
           if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ github.event.inputs.version }}" ]]; then
             VER="${{ github.event.inputs.version }}"
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             VER="${GITHUB_REF#refs/tags/v}"
+          elif [[ -n "$GRADLE_VER" ]]; then
+            VER="$GRADLE_VER"
           else
-            VER="3.0.${{ github.run_number }}"
+            VER="5.2.${{ github.run_number }}"
           fi
+
+          if [[ -n "$GRADLE_CODE" ]]; then
+            CODE="$GRADLE_CODE"
+          else
+            CODE="$((500 + ${{ github.run_number }}))"
+          fi
+
           VER="${VER#v}"
+          echo "Resolved version=$VER versionCode=$CODE"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
+          echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
 
       - name: Build Signed Release APK
@@ -52,9 +66,9 @@ jobs:
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
-            -PappVersionCode="$((300 + ${{ github.run_number }}))"
+            -PappVersionCode="${{ steps.ver.outputs.code }}"
           cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
-          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"Welington IPTV Player %s - Modo Mobile automatico, Sleep Timer, Multi-servidores, ocultar categorias, episodios vistos e selo tecnico"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
+          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"Welington IPTV Player %s - Nova tela de series/episodios, gaveta lateral no player, filtro de qualidade na TV ao vivo e melhorias no Pular Abertura"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
 
       - name: Upload APK Artifact
         uses: actions/upload-artifact@v6
@@ -67,7 +81,7 @@ jobs:
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Welington IPTV Player ${{ steps.ver.outputs.tag }}
-          body: "Welington IPTV Player v3.3: Status da conta Xtream com data de validade e aviso automático de vencimento, e tela de login corrigida e 100% responsiva para celulares."
+          body: "Welington IPTV Player ${{ steps.ver.outputs.tag }}: Nova tela de series/episodios, gaveta lateral no player, filtro de qualidade na TV ao vivo e melhorias no Pular Abertura."
           files: |
             StreamX-Lite-TV.apk
             version.json
