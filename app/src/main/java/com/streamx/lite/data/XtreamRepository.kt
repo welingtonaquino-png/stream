@@ -34,6 +34,8 @@ class XtreamRepository(
 
     companion object {
         private val epgCache = LruCache<String, EpgNowNext>(250)
+    private val familyEpgCache = java.util.concurrent.ConcurrentHashMap<String, EpgNowNext>()
+    private val familyFullDayCache = java.util.concurrent.ConcurrentHashMap<String, List<EpgProgram>>()
         private val epgSemaphore = Semaphore(3)
         private const val EPG_TTL_MS = 10 * 60 * 1000L
     }
@@ -297,14 +299,28 @@ class XtreamRepository(
                     }
                 }
 
-                // Cascade fallback to Brazilian XMLTV EPG when provider EPG is missing
-                if (result.now == null) {
-                    val lookupName = channelName.ifBlank {
-                        db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
+                val resolvedName = channelName.ifBlank {
+                    db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
+                }
+                val familyKey = if (resolvedName.isNotBlank()) XmltvEpgFallback.getNetworkFamilyKey(resolvedName) else null
+
+                // Share real provider EPG across affiliates of the same network family (e.g. Globo / NSC / RBS / SBT / Record / Band)
+                if (result.now != null && familyKey != null) {
+                    familyEpgCache[familyKey] = result
+                }
+
+                // Cascade fallback 1: Brazilian XMLTV EPG when provider EPG is missing
+                if (result.now == null && resolvedName.isNotBlank()) {
+                    XmltvEpgFallback.getNowNext(resolvedName)?.let { fallback ->
+                        result = fallback
                     }
-                    if (lookupName.isNotBlank()) {
-                        XmltvEpgFallback.getNowNext(lookupName)?.let { fallback ->
-                            result = fallback
+                }
+
+                // Cascade fallback 2: Copy EPG from another affiliate of the same network family that already has it
+                if (result.now == null && familyKey != null) {
+                    familyEpgCache[familyKey]?.let { siblingEpg ->
+                        if (siblingEpg.now != null) {
+                            result = siblingEpg
                         }
                     }
                 }
@@ -344,11 +360,24 @@ class XtreamRepository(
                     emptyList()
                 }
             }
-            if (fromServer.isNotEmpty()) return@withContext fromServer
-            val lookupName = channelName.ifBlank {
+            val resolvedName = channelName.ifBlank {
                 db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
             }
-            if (lookupName.isNotBlank()) XmltvEpgFallback.getFullDay(lookupName) else emptyList()
+            val familyKey = if (resolvedName.isNotBlank()) XmltvEpgFallback.getNetworkFamilyKey(resolvedName) else null
+            if (fromServer.isNotEmpty()) {
+                if (familyKey != null) familyFullDayCache[familyKey] = fromServer
+                return@withContext fromServer
+            }
+            if (resolvedName.isNotBlank()) {
+                val xmltvDay = XmltvEpgFallback.getFullDay(resolvedName)
+                if (xmltvDay.isNotEmpty()) return@withContext xmltvDay
+            }
+            if (familyKey != null) {
+                familyFullDayCache[familyKey]?.let { siblingDay ->
+                    if (siblingDay.isNotEmpty()) return@withContext siblingDay
+                }
+            }
+            emptyList()
         }
 
     private fun parseEpgItem(obj: JsonObject): EpgProgram? {

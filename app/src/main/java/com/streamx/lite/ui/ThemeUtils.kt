@@ -1,9 +1,14 @@
 package com.streamx.lite.ui
 
 import android.content.Context
+import android.content.res.ColorStateList
 import android.content.res.Configuration
 import android.graphics.Color
+import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.StateListDrawable
 import android.view.View
+import android.widget.ProgressBar
+import android.widget.TextView
 import com.streamx.lite.data.PrefsManager
 
 object ThemeUtils {
@@ -46,21 +51,104 @@ object ThemeUtils {
     }
 
     fun headerColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
-        THEME_AMOLED -> Color.parseColor("#0A0A0A")
+        THEME_AMOLED -> Color.parseColor("#050505")
         THEME_CINEMA -> Color.parseColor("#180C10")
         else -> Color.parseColor("#0C1426")
     }
 
     fun sidebarColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
-        THEME_AMOLED -> Color.parseColor("#080808")
+        THEME_AMOLED -> Color.parseColor("#070707")
         THEME_CINEMA -> Color.parseColor("#140A0E")
         else -> Color.parseColor("#0D1629")
     }
 
+    fun surfaceColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
+        THEME_AMOLED -> Color.parseColor("#121212")
+        THEME_CINEMA -> Color.parseColor("#241118")
+        else -> Color.parseColor("#131F38")
+    }
+
     fun accentColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
-        THEME_AMOLED -> Color.parseColor("#38BDF8")
+        THEME_AMOLED -> Color.parseColor("#E5E7EB") // Pure dark neutral silver-white (no blue!)
         THEME_CINEMA -> Color.parseColor("#EF4444")
         else -> Color.parseColor("#00A8FF")
+    }
+
+    fun accentFillColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
+        THEME_AMOLED -> Color.parseColor("#2E2E2E") // Dark graphite selected fill
+        THEME_CINEMA -> Color.parseColor("#B91C1C")
+        else -> Color.parseColor("#0088CC")
+    }
+
+    fun borderColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
+        THEME_AMOLED -> Color.parseColor("#2A2A2A")
+        THEME_CINEMA -> Color.parseColor("#47202E")
+        else -> Color.parseColor("#1E2D4A")
+    }
+
+    fun osdColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
+        THEME_AMOLED -> Color.parseColor("#E0000000")
+        THEME_CINEMA -> Color.parseColor("#E012070B")
+        else -> Color.parseColor("#DC091326")
+    }
+
+    fun makeTabBackground(context: Context, radiusDp: Float = 8f): StateListDrawable {
+        val d = context.resources.displayMetrics.density
+        val r = radiusDp * d
+        val accentFill = accentFillColor(context)
+        val surface = surfaceColor(context)
+        val accent = accentColor(context)
+        val border = borderColor(context)
+
+        val selected = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(accentFill)
+            setStroke((1.5f * d).toInt().coerceAtLeast(1), accent)
+        }
+        val focused = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(surface)
+            setStroke((2f * d).toInt().coerceAtLeast(2), accent)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(Color.TRANSPARENT)
+            setStroke((1f * d).toInt().coerceAtLeast(1), border)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_selected), selected)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    fun makePillDrawable(context: Context, fill: Int, stroke: Int = Color.TRANSPARENT, radiusDp: Float = 8f): GradientDrawable {
+        val d = context.resources.displayMetrics.density
+        return GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = radiusDp * d
+            setColor(fill)
+            if (stroke != Color.TRANSPARENT) {
+                setStroke((1f * d).toInt().coerceAtLeast(1), stroke)
+            }
+        }
+    }
+
+    fun tintProgressBar(context: Context, bar: ProgressBar) {
+        bar.progressTintList = ColorStateList.valueOf(accentColor(context))
+        bar.progressBackgroundTintList = ColorStateList.valueOf(surfaceColor(context))
+    }
+
+    fun styleAccentButton(context: Context, view: View) {
+        val accent = accentColor(context)
+        val fill = accentFillColor(context)
+        view.background = makePillDrawable(context, fill, accent, 8f)
+        if (view is TextView) {
+            view.setTextColor(Color.WHITE)
+        }
     }
 
     fun applyMainTheme(

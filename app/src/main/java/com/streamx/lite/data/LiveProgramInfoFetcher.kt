@@ -20,57 +20,103 @@ data class LiveProgramImdbInfo(
 
 /**
  * Fetches rich IMDb movie/series info for whatever program is currently airing on Live TV:
- * - IMDb rating, year, runtime, genres, director, cast, poster via Cinemeta (free, no key)
- * - Portuguese (PT-BR) synopsis via iTunes Brazil (free, no key), falling back to Cinemeta / EPG description.
+ * 1. IMDb public Suggestion API (natively resolves Portuguese/BR titles -> tt... IMDb ID + top cast + poster)
+ * 2. Cinemeta /meta/{kind}/{ttId}.json (IMDb rating, runtime, genres, director, full cast, poster)
+ * 3. iTunes Brazil (PT-BR title, PT-BR synopsis, director, genre, poster)
  */
 object LiveProgramInfoFetcher {
 
+    private val BLOCK_PREFIX_REGEX = Regex(
+        """(?i)^(?:sess[aã]o\s+da\s+tarde|tela\s+quente|temperatura\s+m[aá]xima|domingo\s+maior|supercine|coruj[aã]o|cine\s+maior|cine\s+espetacular|tela\s+de\s+sucessos|cinema\s+em\s+casa|cine\s+clube|cine\s+band|sess[aã]o\s+de\s+s[aá]bado|campe[oõ]es\s+de\s+bilheteria)\s*[:\-–]\s*"""
+    )
     private val CLEAN_REGEX = Regex(
         """(?i)(?:\[[^\]]*\]|\([^)]*\)|\b(?:HD|FHD|4K|DUBLADO|LEGENDADO|INÉDITO|INEDITO|REPRISE|AO VIVO|TEMP\.?\s*\d+|EP\.?\s*\d+|T\d+\s*E\d+|S\d+\s*E\d+)\b)"""
     )
     private val MULTI_SPACE = Regex("""\s+""")
 
+    private data class ImdbHit(
+        val id: String,
+        val title: String,
+        val kind: String,
+        val year: String,
+        val cast: String,
+        val poster: String
+    )
+
+    private data class ItunesHit(
+        val title: String,
+        val synopsis: String,
+        val year: String,
+        val poster: String,
+        val director: String,
+        val genre: String
+    )
+
     fun fetch(client: OkHttpClient, rawTitle: String, fallbackEpgDesc: String = ""): LiveProgramImdbInfo? {
         val cleaned = cleanTitle(rawTitle)
         if (cleaned.length < 2) return null
 
+        // 1. iTunes Brazil (great for PT-BR synopsis, director, genre, clean BR title)
         val itunesPt = fetchItunesBr(client, cleaned)
-        val searchQueries = LinkedHashSet<String>()
-        searchQueries.add(cleaned)
-        if (itunesPt?.first?.isNotBlank() == true) {
-            searchQueries.add(itunesPt.first)
+
+        // 2. IMDb Suggestion API (understands Portuguese & English titles -> exact tt... ID + cast)
+        var imdbHit = lookupImdbSuggestion(client, cleaned)
+        if (imdbHit == null && itunesPt != null && itunesPt.title.isNotBlank() && !itunesPt.title.equals(cleaned, ignoreCase = true)) {
+            imdbHit = lookupImdbSuggestion(client, itunesPt.title)
         }
 
+        // 3. Cinemeta full meta by exact tt... ID (or fallback search by title)
         var meta: JSONObject? = null
-        for (q in searchQueries) {
-            meta = lookupCinemeta(client, q, "movie") ?: lookupCinemeta(client, q, "series")
-            if (meta != null) break
+        if (imdbHit != null) {
+            val primaryKind = imdbHit.kind
+            val altKind = if (primaryKind == "series") "movie" else "series"
+            meta = fetchCinemetaMetaById(client, imdbHit.id, primaryKind)
+                ?: fetchCinemetaMetaById(client, imdbHit.id, altKind)
+        }
+        if (meta == null) {
+            meta = lookupCinemetaBySearch(client, cleaned, "movie")
+                ?: lookupCinemetaBySearch(client, cleaned, "series")
         }
 
-        if (meta == null && itunesPt == null) return null
+        if (meta == null && imdbHit == null && itunesPt == null) return null
 
-        val imdbId = meta?.optString("imdb_id").orEmpty().ifBlank { meta?.optString("id").orEmpty() }
-        val title = itunesPt?.first?.ifBlank { null }
-            ?: meta?.optString("name").orEmpty().ifBlank { cleaned }
-        val year = meta?.optString("releaseInfo").orEmpty().ifBlank { meta?.optString("year").orEmpty() }
-            .ifBlank { itunesPt?.third.orEmpty() }
+        val imdbId = meta?.optString("imdb_id").orEmpty()
+            .ifBlank { meta?.optString("id").orEmpty() }
+            .ifBlank { imdbHit?.id.orEmpty() }
+
+        val title = itunesPt?.title?.ifBlank { null }
+            ?: meta?.optString("name").orEmpty().ifBlank { null }
+            ?: imdbHit?.title?.ifBlank { null }
+            ?: cleaned
+
+        val year = meta?.optString("releaseInfo").orEmpty()
+            .ifBlank { meta?.optString("year").orEmpty() }
+            .ifBlank { imdbHit?.year.orEmpty() }
+            .ifBlank { itunesPt?.year.orEmpty() }
+
         val rating = meta?.optString("imdbRating").orEmpty().trim()
         val runtime = meta?.optString("runtime").orEmpty().trim()
 
         val genres = joinJsonArray(meta?.optJSONArray("genres"), 4)
+            .ifBlank { itunesPt?.genre.orEmpty() }
         val director = joinJsonArray(meta?.optJSONArray("director"), 2)
-        val cast = joinJsonArray(meta?.optJSONArray("cast"), 5)
+            .ifBlank { itunesPt?.director.orEmpty() }
+        val cast = joinJsonArray(meta?.optJSONArray("cast"), 6)
+            .ifBlank { imdbHit?.cast.orEmpty() }
 
-        val ptSynopsis = itunesPt?.second.orEmpty().trim()
+        val ptSynopsis = itunesPt?.synopsis.orEmpty().trim()
         val cinemetaDesc = meta?.optString("description").orEmpty().trim()
+        val epgDesc = fallbackEpgDesc.trim()
         val synopsis = when {
-            ptSynopsis.length >= 25 -> ptSynopsis
-            fallbackEpgDesc.trim().length >= 25 -> fallbackEpgDesc.trim()
+            ptSynopsis.length >= 20 -> ptSynopsis
+            epgDesc.length >= 20 -> epgDesc
             cinemetaDesc.isNotBlank() -> cinemetaDesc
-            else -> fallbackEpgDesc.trim()
+            else -> epgDesc
         }
 
-        val poster = meta?.optString("poster").orEmpty().ifBlank { itunesPt?.fourth.orEmpty() }
+        val poster = meta?.optString("poster").orEmpty()
+            .ifBlank { imdbHit?.poster.orEmpty() }
+            .ifBlank { itunesPt?.poster.orEmpty() }
 
         return LiveProgramImdbInfo(
             title = title,
@@ -87,12 +133,63 @@ object LiveProgramInfoFetcher {
     }
 
     private fun cleanTitle(raw: String): String {
-        var s = raw.substringBefore(" - Ep").substringBefore(" | ").trim()
+        var s = raw.trim()
+        s = BLOCK_PREFIX_REGEX.replace(s, "")
+        s = s.substringBefore(" - Ep").substringBefore(" | ").trim()
         s = CLEAN_REGEX.replace(s, " ")
         return MULTI_SPACE.replace(s, " ").trim()
     }
 
-    private fun lookupCinemeta(client: OkHttpClient, query: String, kind: String): JSONObject? {
+    private fun lookupImdbSuggestion(client: OkHttpClient, query: String): ImdbHit? {
+        return try {
+            val enc = URLEncoder.encode(query.trim(), "UTF-8").replace("+", "%20")
+            val url = "https://v3.sg.media-imdb.com/suggestion/x/$enc.json"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36")
+                .header("Accept", "application/json")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("d") ?: return null
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    if (!id.startsWith("tt")) continue
+                    val qid = o.optString("qid").lowercase()
+                    if (qid.isNotBlank() && qid !in listOf("movie", "tvseries", "tvminiseries", "tvmovie", "short", "video")) {
+                        continue
+                    }
+                    val kind = if (qid.startsWith("tv")) "series" else "movie"
+                    val title = o.optString("l").trim()
+                    val cast = o.optString("s").trim()
+                    val y = o.optInt("y", 0)
+                    val year = if (y > 1900) y.toString() else ""
+                    val poster = o.optJSONObject("i")?.optString("imageUrl").orEmpty().trim()
+                    return ImdbHit(id, title, kind, year, cast, poster)
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun fetchCinemetaMetaById(client: OkHttpClient, ttId: String, kind: String): JSONObject? {
+        return try {
+            val metaUrl = "https://v3-cinemeta.strem.io/meta/$kind/$ttId.json"
+            val req = Request.Builder().url(metaUrl).header("User-Agent", "WelingtonIPTV/5.0").build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val m = JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta")
+                if (m != null && m.optString("name").isNotBlank()) m else null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun lookupCinemetaBySearch(client: OkHttpClient, query: String, kind: String): JSONObject? {
         return try {
             val enc = URLEncoder.encode(query, "UTF-8")
             val searchUrl = "https://v3-cinemeta.strem.io/catalog/$kind/top/search=$enc.json"
@@ -105,22 +202,13 @@ object LiveProgramInfoFetcher {
                 first.optString("imdb_id").ifBlank { first.optString("id") }
             }
             if (!firstId.startsWith("tt")) return null
-
-            val metaUrl = "https://v3-cinemeta.strem.io/meta/$kind/$firstId.json"
-            val metaReq = Request.Builder().url(metaUrl).header("User-Agent", "WelingtonIPTV/5.0").build()
-            client.newCall(metaReq).execute().use { resp ->
-                if (!resp.isSuccessful) return null
-                JSONObject(resp.body?.string().orEmpty()).optJSONObject("meta")
-            }
+            fetchCinemetaMetaById(client, firstId, kind)
         } catch (_: Throwable) {
             null
         }
     }
 
-    private data class Quad(val first: String, val second: String, val third: String, val fourth: String)
-
-    // Returns (Portuguese title, Portuguese synopsis, Year, Poster URL) from iTunes Brazil
-    private fun fetchItunesBr(client: OkHttpClient, query: String): Quad? {
+    private fun fetchItunesBr(client: OkHttpClient, query: String): ItunesHit? {
         return try {
             val enc = URLEncoder.encode(query, "UTF-8")
             val url = "https://itunes.apple.com/search?term=$enc&country=br&media=movie&limit=3"
@@ -134,7 +222,9 @@ object LiveProgramInfoFetcher {
                 val desc = r.optString("longDescription").ifBlank { r.optString("shortDescription") }.trim()
                 val year = r.optString("releaseDate").take(4)
                 val poster = r.optString("artworkUrl100").replace("100x100bb", "400x600bb")
-                Quad(name, desc, year, poster)
+                val director = r.optString("artistName").trim()
+                val genre = r.optString("primaryGenreName").trim()
+                ItunesHit(name, desc, year, poster, director, genre)
             }
         } catch (_: Throwable) {
             null

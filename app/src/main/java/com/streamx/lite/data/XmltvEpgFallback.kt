@@ -430,14 +430,64 @@ object XmltvEpgFallback {
         return bestId
     }
 
+    /**
+     * Returns a shared network family key for Brazilian broadcast affiliates
+     * (e.g. "NSC TV Chapeco", "RBS TV Porto Alegre", "Globo SP" -> "globo"),
+     * excluding distinct sister channels like GloboNews, Record News, BandSports, etc.
+     * Returns null when the channel does not belong to a known affiliate family.
+     */
+    fun getNetworkFamilyKey(rawChannelName: String): String? {
+        val norm = normalizeName(rawChannelName)
+        if (norm.length < 3) return null
+        val alias = applyBrazilianAlias(norm)
+        return when (alias) {
+            "globo", "sbt", "record", "band", "redetv", "cultura" -> alias
+            else -> null
+        }
+    }
+
     private fun applyBrazilianAlias(norm: String): String {
-        return when {
-            norm.startsWith("nsc tv") || norm.startsWith("rbs tv") || norm.startsWith("rpc ") ||
+        val isGloboAffiliate =
+            (norm == "globo" || norm.startsWith("globo ") || norm.startsWith("rede globo") || norm.startsWith("tv globo")) &&
+                !norm.contains("news") && !norm.contains("play") && !norm.contains("internacional")
+        val isGloboRegional =
+            norm.startsWith("nsc ") || norm.startsWith("rbs ") || norm.startsWith("rpc") ||
                 norm.startsWith("eptv") || norm.startsWith("tv anhanguera") || norm.startsWith("tv bahia") ||
-                norm.startsWith("rede globo") || norm.startsWith("tv globo") || norm.startsWith("globo ") -> "globo"
-            norm.startsWith("sbt ") -> "sbt"
-            norm.startsWith("record ") || norm.startsWith("record tv") -> "record"
-            norm.startsWith("band ") && !norm.contains("news") && !norm.contains("sport") -> "band"
+                norm.startsWith("tv liberal") || norm.startsWith("tv verdes mares") || norm.startsWith("tv centro america") ||
+                norm.startsWith("tv morena") || norm.startsWith("tv tem") || norm.startsWith("tv vanguarda") ||
+                norm.startsWith("inter tv") || norm.startsWith("intertv") || norm.startsWith("tv cabo branco") ||
+                norm.startsWith("tv paraiba") || norm.startsWith("tv mirante") || norm.startsWith("rede amazonica") ||
+                norm.startsWith("tv clube") || norm.startsWith("tv sergipe") || norm.startsWith("tv asa branca") ||
+                norm.startsWith("tv rio sul") || norm.startsWith("tv integracao") || norm.startsWith("tv grande rio") ||
+                norm.startsWith("tv tapajos") || norm.startsWith("tv santa cruz") || norm.startsWith("tv sudoeste") ||
+                norm.startsWith("tv subae") || norm.startsWith("tv oeste") || norm.startsWith("tv diante") ||
+                norm.startsWith("tv gazeta sul") || norm.startsWith("tv gazeta norte") || norm.startsWith("tv gazeta noroeste") ||
+                norm.startsWith("tv gazeta vitoria") || norm.startsWith("tv gazeta es") ||
+                norm.startsWith("tv tribuna santos") || norm.startsWith("tv fronteira") || norm.startsWith("tv diário") ||
+                norm.startsWith("tv diario ") || norm.startsWith("tv nordeste")
+        val isSbt = (norm == "sbt" || norm.startsWith("sbt ")) && !norm.contains("news") ||
+            norm.startsWith("scc sbt") || norm.startsWith("tv aratu") || norm.startsWith("tv jangadeiro") ||
+            norm.startsWith("tv tambau") || norm.startsWith("tv difusora") || norm.startsWith("tv ponta negra") ||
+            norm.startsWith("tv alterosa") || norm.startsWith("tv massa") || norm.startsWith("tv jornal") ||
+            norm.startsWith("tv allamanda") || norm.startsWith("tv norte") || norm.startsWith("tv serra dourada") ||
+            norm.startsWith("tv vitoriosa")
+        val isRecord = (norm == "record" || norm.startsWith("record ") || norm.startsWith("recordtv")) && !norm.contains("news") ||
+            norm.startsWith("ric tv") || norm.startsWith("rictv") || norm.startsWith("nd tv") || norm.startsWith("ndtv") ||
+            norm.startsWith("tv itapoan") || norm.startsWith("tv vila real") || norm.startsWith("tv paranaiba") ||
+            norm.startsWith("tv guararapes") || norm.startsWith("tv tropical") || norm.startsWith("tv cidade")
+        val isBand = (norm == "band" || norm.startsWith("band ") || norm.startsWith("tv band")) &&
+            !norm.contains("news") && !norm.contains("sport")
+        val isRedeTv = norm == "redetv" || norm.startsWith("redetv ") || norm.startsWith("rede tv") ||
+            norm.startsWith("tv pampa")
+        val isCultura = norm == "cultura" || norm.startsWith("tv cultura") || norm.startsWith("cultura ")
+
+        return when {
+            isGloboAffiliate || isGloboRegional -> "globo"
+            isSbt -> "sbt"
+            isRecord -> "record"
+            isBand -> "band"
+            isRedeTv -> "redetv"
+            isCultura -> "cultura"
             norm.startsWith("spor tv") -> norm.replace("spor tv", "sportv")
             norm.startsWith("caze tv") -> "cazetv"
             else -> norm

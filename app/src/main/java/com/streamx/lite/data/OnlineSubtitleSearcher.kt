@@ -45,7 +45,8 @@ object OnlineSubtitleSearcher {
         val cleaned = cleanQuery(rawTitle)
         if (cleaned.length < 2) return cleaned to emptyList()
 
-        val imdbId = lookupImdbId(client, cleaned, isSeries)
+        val imdbId = lookupImdbSuggestionId(client, cleaned)
+            ?: lookupImdbId(client, cleaned, isSeries)
             ?: lookupImdbId(client, cleaned, !isSeries)
             ?: return cleaned to emptyList()
 
@@ -99,6 +100,30 @@ object OnlineSubtitleSearcher {
         s = YEAR_REGEX.replace(s, " ")
         s = s.replace(" - ", " ").replace("_", " ")
         return MULTI_SPACE.replace(s, " ").trim()
+    }
+
+
+    private fun lookupImdbSuggestionId(client: OkHttpClient, title: String): String? {
+        return try {
+            val enc = URLEncoder.encode(title.trim(), "UTF-8").replace("+", "%20")
+            val url = "https://v3.sg.media-imdb.com/suggestion/x/$enc.json"
+            val req = Request.Builder()
+                .url(url)
+                .header("User-Agent", "Mozilla/5.0 (Linux; Android 11) AppleWebKit/537.36")
+                .build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return null
+                val arr = JSONObject(resp.body?.string().orEmpty()).optJSONArray("d") ?: return null
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id").trim()
+                    if (id.startsWith("tt")) return id
+                }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     private fun lookupImdbId(client: OkHttpClient, title: String, isSeries: Boolean): String? {

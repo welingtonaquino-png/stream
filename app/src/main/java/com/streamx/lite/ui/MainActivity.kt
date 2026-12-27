@@ -190,7 +190,26 @@ class MainActivity : AppCompatActivity() {
             if (!hasData) {
                 runSync()
             } else {
-                loadCategoriesAndResetStreams()
+                // Resolve last watched Live channel BEFORE loading categories so we open directly in its category with the true name
+                val lastId = prefs.getLastLiveChannelId()
+                val lastCh = if (lastId.isNotBlank()) {
+                    withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
+                } else null
+
+                if (lastCh != null) {
+                    fsExitedAtMs = android.os.SystemClock.elapsedRealtime()
+                    previewChannel = lastCh
+                    focusedChannel = lastCh
+                    channelGuideAdapter.setActiveStream(lastCh.streamId)
+                    timelineEpgAdapter.setActiveStream(lastCh.streamId)
+                    updatePreviewPanelInfo(lastCh, repo.getCachedEpg(lastCh.streamId))
+                }
+
+                loadCategoriesAndResetStreams(
+                    preferredCategoryId = lastCh?.categoryId?.takeIf { it.isNotBlank() },
+                    focusStreamId = lastCh?.streamId
+                )
+
                 // 24h silent background playlist refresh
                 val lastSync = prefs.getLastSyncMs()
                 if (lastSync == 0L) {
@@ -202,29 +221,25 @@ class MainActivity : AppCompatActivity() {
                             prefs.setLastSyncMs(System.currentTimeMillis())
                             withContext(Dispatchers.Main) {
                                 Toast.makeText(this@MainActivity, "Lista atualizada em segundo plano.", Toast.LENGTH_SHORT).show()
-                                loadCategoriesAndResetStreams()
+                                loadCategoriesAndResetStreams(
+                                    preferredCategoryId = selectedCategoryId.takeIf { it != "ALL" },
+                                    focusStreamId = previewChannel?.streamId
+                                )
                             }
                         }
                     }
                 }
+
                 // Auto-start last watched Live channel (TV Box: fullscreen if enabled or Mini-Player; Mobile: only if auto-start enabled)
-                val lastId = prefs.getLastLiveChannelId()
-                if (lastId.isNotBlank()) {
-                    val lastCh = withContext(Dispatchers.IO) { db.getStreamById(lastId, StreamType.LIVE) }
-                    if (lastCh != null) {
-                        if (prefs.isAutoStartTv()) {
-                            openLiveChannelFullscreen(lastCh)
-                        } else if (!DeviceUtils.isCompactMobile(this@MainActivity)) {
-                            previewChannel = lastCh
-                            focusedChannel = lastCh
-                            channelGuideAdapter.setActiveStream(lastCh.streamId)
-                            updatePreviewPanelInfo(lastCh, repo.getCachedEpg(lastCh.streamId))
-                            playInMiniPlayer(lastCh)
-                            lifecycleScope.launch {
-                                val epg = repo.getShortEpgNowNext(creds, lastCh.streamId)
-                                if (previewChannel?.streamId == lastCh.streamId) {
-                                    updatePreviewPanelInfo(lastCh, epg)
-                                }
+                if (lastCh != null) {
+                    if (prefs.isAutoStartTv()) {
+                        openLiveChannelFullscreen(lastCh)
+                    } else if (!DeviceUtils.isCompactMobile(this@MainActivity)) {
+                        playInMiniPlayer(lastCh)
+                        lifecycleScope.launch {
+                            val epg = repo.getShortEpgNowNext(creds, lastCh.streamId)
+                            if (previewChannel?.streamId == lastCh.streamId) {
+                                updatePreviewPanelInfo(lastCh, epg)
                             }
                         }
                     }
@@ -352,7 +367,8 @@ class MainActivity : AppCompatActivity() {
             artworkResolver = artworkResolver,
             creds = creds,
             onFocusChannel = { item, epg ->
-                if (android.os.SystemClock.elapsedRealtime() - fsExitedAtMs < 400L && previewChannel != null && item.streamId != previewChannel?.streamId) {
+                if (isInstantFullscreen) return@ChannelGuideAdapter
+                if (android.os.SystemClock.elapsedRealtime() - fsExitedAtMs < 900L && previewChannel != null && item.streamId != previewChannel?.streamId) {
                     return@ChannelGuideAdapter
                 }
                 focusedChannel = item
@@ -401,6 +417,10 @@ class MainActivity : AppCompatActivity() {
             artworkResolver = artworkResolver,
             creds = creds,
             onFocusChannel = { item, epg ->
+                if (isInstantFullscreen) return@TimelineEpgAdapter
+                if (android.os.SystemClock.elapsedRealtime() - fsExitedAtMs < 900L && previewChannel != null && item.streamId != previewChannel?.streamId) {
+                    return@TimelineEpgAdapter
+                }
                 focusedChannel = item
                 focusUpdateJob?.cancel()
                 focusUpdateJob = lifecycleScope.launch {
@@ -614,8 +634,44 @@ class MainActivity : AppCompatActivity() {
             topBar = binding.topHeaderBar,
             bottomNav = binding.mobileBottomNav
         )
+        val bg = ThemeUtils.bgColor(this)
+        val header = ThemeUtils.headerColor(this)
+        val surface = ThemeUtils.surfaceColor(this)
         val accent = ThemeUtils.accentColor(this)
+        val border = ThemeUtils.borderColor(this)
+        val osd = ThemeUtils.osdColor(this)
+
+        binding.streamsContainer.setBackgroundColor(bg)
+        binding.timelineHeaderRow.setBackgroundColor(header)
+        binding.previewInfoContainer.setBackgroundColor(header)
+        binding.tvFooterHints.setBackgroundColor(header)
+        binding.syncBanner.setBackgroundColor(surface)
+        binding.searchSuggestionsScroll.setBackgroundColor(header)
+        binding.miniFullscreenOsd.setBackgroundColor(osd)
+        binding.miniSideGuide.setBackgroundColor(osd)
+
         binding.tvBrandName.setTextColor(accent)
+        binding.tvPreviewChannel.setTextColor(accent)
+        binding.tvSideGuideCat.setTextColor(accent)
+        binding.tvFsChannelNum.setTextColor(accent)
+
+        binding.tvTimelineNowPill.background = ThemeUtils.makePillDrawable(this, ThemeUtils.accentFillColor(this), accent, 6f)
+        binding.etSearch.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+        binding.btnMobileCategory.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+        ThemeUtils.styleAccentButton(this, binding.btnPreviewFullscreen)
+        binding.btnPreviewEpg24h.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+        binding.btnPreviewFav.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+
+        ThemeUtils.tintProgressBar(this, binding.progressPreviewEpg)
+        ThemeUtils.tintProgressBar(this, binding.progressFsEpg)
+
+        val tabs = listOf(
+            binding.tabLive, binding.tabGuide, binding.tabVod,
+            binding.tabSeries, binding.tabFavorites, binding.tabContinue
+        )
+        for (tab in tabs) {
+            tab.background = ThemeUtils.makeTabBackground(this, 8f)
+        }
         refreshTabAccentColors()
     }
 
@@ -1726,7 +1782,10 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun loadCategoriesAndResetStreams() {
+    private fun loadCategoriesAndResetStreams(
+        preferredCategoryId: String? = null,
+        focusStreamId: String? = null
+    ) {
         selectedCategoryId = "ALL"
         selectedCategoryName = getString(R.string.all_categories)
         lifecycleScope.launch {
@@ -1735,9 +1794,23 @@ class MainActivity : AppCompatActivity() {
                 listOf(all) + db.getCategories(currentType)
             }
             currentCategories = cats
+            val matchedCat = preferredCategoryId?.let { targetId ->
+                cats.firstOrNull { it.id == targetId && !(it.isLocked && shouldHideBlocked()) }
+            }
+            if (matchedCat != null) {
+                selectedCategoryId = matchedCat.id
+                selectedCategoryName = matchedCat.name
+            }
             binding.btnMobileCategory.text = "Categoria: ${selectedCategoryName} ▾"
-            categoryAdapter.submit(cats, "ALL")
-            resetAndLoadStreams()
+            categoryAdapter.submit(cats, selectedCategoryId)
+            if (matchedCat != null) {
+                val catIdx = cats.indexOfFirst { it.id == matchedCat.id }
+                if (catIdx >= 0) {
+                    (binding.rvCategories.layoutManager as? LinearLayoutManager)
+                        ?.scrollToPositionWithOffset(catIdx, dpToPx(48))
+                }
+            }
+            resetAndLoadStreams(focusStreamId = focusStreamId)
         }
     }
 
@@ -1745,10 +1818,11 @@ class MainActivity : AppCompatActivity() {
         return prefs.getParentalPin().isNotBlank() && !parentalUnlocked
     }
 
-    private fun resetAndLoadStreams() {
+    private fun resetAndLoadStreams(focusStreamId: String? = null) {
         currentOffset = 0
         endReached = false
         isLoadingPage = true
+        val initialLimit = if (!focusStreamId.isNullOrBlank() && currentType == StreamType.LIVE) 500 else pageSize
 
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
@@ -1757,8 +1831,11 @@ class MainActivity : AppCompatActivity() {
                 } else if (continueMode) {
                     db.getContinueWatchingStreams(30)
                 } else {
-                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
+                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
                 }
+            }
+            if (!focusStreamId.isNullOrBlank()) {
+                fsExitedAtMs = android.os.SystemClock.elapsedRealtime()
             }
             if (isPosterGridMode()) {
                 val progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
@@ -1771,8 +1848,26 @@ class MainActivity : AppCompatActivity() {
             }
             binding.tvEmpty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
             currentOffset = page.size
-            endReached = continueMode || (globalSearchMode && searchQuery.isNotBlank()) || page.size < pageSize
+            endReached = continueMode || (globalSearchMode && searchQuery.isNotBlank()) || page.size < initialLimit
             isLoadingPage = false
+
+            if (!focusStreamId.isNullOrBlank() && !isPosterGridMode() && !guideMode) {
+                channelGuideAdapter.setActiveStream(focusStreamId)
+                val pos = channelGuideAdapter.findPositionByStreamId(focusStreamId)
+                if (pos >= 0 && !isInstantFullscreen) {
+                    val lm = binding.rvStreams.layoutManager as? LinearLayoutManager
+                    lm?.scrollToPositionWithOffset(pos, (binding.rvStreams.height / 3).coerceAtLeast(80))
+                    binding.rvStreams.post {
+                        if (!isInstantFullscreen) {
+                            binding.rvStreams.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+                        }
+                    }
+                }
+                previewChannel?.takeIf { it.streamId == focusStreamId }?.let { ch ->
+                    focusedChannel = ch
+                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
+                }
+            }
         }
     }
 
@@ -1899,11 +1994,16 @@ class MainActivity : AppCompatActivity() {
                 val dp = resources.displayMetrics.density
                 val root = LinearLayout(this@MainActivity).apply {
                     orientation = LinearLayout.HORIZONTAL
-                    setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+                    layoutParams = android.view.ViewGroup.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    setBackgroundColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.surface_dark))
+                    setPadding((16 * dp).toInt(), (16 * dp).toInt(), (16 * dp).toInt(), (14 * dp).toInt())
                 }
                 if (info.posterUrl.isNotBlank()) {
                     val iv = ImageView(this@MainActivity).apply {
-                        layoutParams = LinearLayout.LayoutParams((96 * dp).toInt(), (142 * dp).toInt()).apply {
+                        layoutParams = LinearLayout.LayoutParams((100 * dp).toInt(), (148 * dp).toInt()).apply {
                             setMargins(0, 0, (14 * dp).toInt(), 0)
                         }
                         scaleType = ImageView.ScaleType.CENTER_CROP
@@ -1913,7 +2013,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 val details = StringBuilder()
                 val headerMeta = listOfNotNull(
-                    info.imdbRating.takeIf { it.isNotBlank() }?.let { "★ $it IMDb" },
+                    info.imdbRating.takeIf { it.isNotBlank() }?.let { "★ $it / 10 IMDb" },
                     info.year.takeIf { it.isNotBlank() },
                     info.runtime.takeIf { it.isNotBlank() }
                 ).joinToString("  •  ")
@@ -1922,16 +2022,25 @@ class MainActivity : AppCompatActivity() {
                 if (info.director.isNotBlank()) details.append("Direção: ${info.director}\n")
                 if (info.cast.isNotBlank()) details.append("Elenco: ${info.cast}\n")
                 if (info.synopsis.isNotBlank()) {
-                    details.append("\n").append(info.synopsis)
+                    if (details.isNotEmpty()) details.append("\n")
+                    details.append(info.synopsis)
+                }
+                val bodyText = details.toString().trim().ifBlank {
+                    "Nenhuma sinopse ou elenco encontrado para \"${info.title}\". Use 'Outro nome' para buscar pelo título original."
                 }
                 val scroll = android.widget.ScrollView(this@MainActivity).apply {
                     layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                    minimumWidth = (220 * dp).toInt()
                 }
                 val tv = TextView(this@MainActivity).apply {
-                    text = details.toString().trim()
-                    setTextColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.text_primary))
-                    textSize = 13f
-                    setLineSpacing(0f, 1.18f)
+                    layoutParams = android.widget.FrameLayout.LayoutParams(
+                        android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                        android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    )
+                    text = bodyText
+                    setTextColor(android.graphics.Color.parseColor("#F4F7FC"))
+                    textSize = 14f
+                    setLineSpacing(0f, 1.22f)
                 }
                 scroll.addView(tv)
                 root.addView(scroll)
@@ -1967,41 +2076,252 @@ class MainActivity : AppCompatActivity() {
     private fun showInstantFsOptionsDialog() {
         val ch = previewChannel ?: return
         fsOsdHideJob?.cancel()
-        val favLabel = if (ch.isFavorite) "★ Remover dos Favoritos" else "☆ Adicionar aos Favoritos"
-        val items = arrayOf(
-            "🎬 Info do Filme / Programa (IMDb)",
-            "🔊 Faixa de Áudio",
-            "💬 Legendas",
-            "📐 Proporção da Tela",
-            "📅 Programação 24h (EPG)",
-            favLabel,
-            "📺 Multi-Tela 2x (Player Avançado)"
+
+        val dp = resources.displayMetrics.density
+        fun px(v: Int) = (v * dp).toInt()
+
+        val bg = ThemeUtils.osdColor(this)
+        val surface = ThemeUtils.surfaceColor(this)
+        val accent = ThemeUtils.accentColor(this)
+        val accentFill = ThemeUtils.accentFillColor(this)
+        val border = ThemeUtils.borderColor(this)
+        val epgNowTitle = repo.getCachedEpg(ch.streamId)?.now?.title?.trim().orEmpty()
+
+        val dialog = android.app.Dialog(this).apply {
+            requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
+            window?.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(android.graphics.Color.TRANSPARENT))
+        }
+
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ThemeUtils.makePillDrawable(this@MainActivity, bg, border, 16f).apply {
+                setStroke(px(1).coerceAtLeast(1), border)
+            }
+            setPadding(px(18), px(16), px(18), px(14))
+        }
+
+        // Header with channel logo + name + currently playing subtitle
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(px(2), 0, px(2), px(12))
+        }
+        val logoIv = ImageView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(px(42), px(42)).apply {
+                marginEnd = px(12)
+            }
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            background = ThemeUtils.makePillDrawable(this@MainActivity, surface, border, 10f)
+            setPadding(px(4), px(4), px(4), px(4))
+            val logoUrl = ch.iconUrl.trim()
+            if (logoUrl.isNotEmpty()) {
+                load(logoUrl) { crossfade(false) }
+            }
+        }
+        val titleCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val kLabel = TextView(this).apply {
+            text = "OPÇÕES DO CANAL"
+            setTextColor(accent)
+            textSize = 10f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            letterSpacing = 0.08f
+        }
+        val chNameTv = TextView(this).apply {
+            text = ch.name
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 16f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            maxLines = 1
+            ellipsize = android.text.TextUtils.TruncateAt.END
+        }
+        titleCol.addView(kLabel)
+        titleCol.addView(chNameTv)
+        if (epgNowTitle.isNotBlank()) {
+            val epgTv = TextView(this).apply {
+                text = "Agora: $epgNowTitle"
+                setTextColor(android.graphics.Color.parseColor("#CBD5E1"))
+                textSize = 11.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            titleCol.addView(epgTv)
+        }
+        headerRow.addView(logoIv)
+        headerRow.addView(titleCol)
+        card.addView(headerRow)
+
+        val divider = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, px(1)).apply {
+                bottomMargin = px(10)
+            }
+            setBackgroundColor(border)
+        }
+        card.addView(divider)
+
+        data class OptEntry(val icon: String, val title: String, val subtitle: String, val action: () -> Unit)
+
+        val favTitle = if (ch.isFavorite) "Remover dos Favoritos" else "Adicionar aos Favoritos"
+        val favSub = if (ch.isFavorite) "Tirar este canal da sua lista rápida" else "Salvar este canal nos seus favoritos"
+        val entries = listOf(
+            OptEntry("🎬", "Info do Filme / Programa", "Nota no IMDb, elenco, direção e sinopse") {
+                showLiveProgramImdbInfo(ch)
+            },
+            OptEntry("🔊", "Faixa de Áudio", "Alternar idioma ou trilha de som") {
+                showMiniAudioTracksDialog()
+            },
+            OptEntry("💬", "Legendas", "Ativar, desativar ou trocar legenda") {
+                showMiniSubtitleTracksDialog()
+            },
+            OptEntry("📐", "Proporção da Tela", "Ajustar zoom e enquadramento do vídeo") {
+                showMiniAspectRatioDialog()
+            },
+            OptEntry("📅", "Programação 24h (EPG)", "Ver grade completa de horários") {
+                showFullDayEpgDialog(ch)
+                if (isInstantFullscreen) hideFsOsd()
+            },
+            OptEntry(if (ch.isFavorite) "★" else "☆", favTitle, favSub) {
+                binding.btnFsFav.performClick()
+                if (isInstantFullscreen) showFsOsdTemporarily()
+            },
+            OptEntry("📺", "Multi-Tela 2x", "Abrir no Player Avançado com dois canais") {
+                exitInstantLiveFullscreen(keepPlaying = true)
+                openFullPlayer(ch)
+            }
         )
-        AlertDialog.Builder(this)
-            .setTitle("Opções • ${ch.name}")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showLiveProgramImdbInfo(ch)
-                    1 -> showMiniAudioTracksDialog()
-                    2 -> showMiniSubtitleTracksDialog()
-                    3 -> showMiniAspectRatioDialog()
-                    4 -> {
-                        showFullDayEpgDialog(ch)
-                        if (isInstantFullscreen) hideFsOsd()
-                    }
-                    5 -> {
-                        binding.btnFsFav.performClick()
-                        if (isInstantFullscreen) showFsOsdTemporarily()
-                    }
-                    6 -> {
-                        exitInstantLiveFullscreen(keepPlaying = true)
-                        openFullPlayer(ch)
-                    }
+
+        var firstRow: View? = null
+        val rowsScroll = android.widget.ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            isVerticalScrollBarEnabled = false
+        }
+        val rowsContainer = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+        }
+
+        for (entry in entries) {
+            val rowNormal = ThemeUtils.makePillDrawable(this, surface, android.graphics.Color.TRANSPARENT, 10f).apply {
+                setStroke(px(1).coerceAtLeast(1), android.graphics.Color.argb(40, 255, 255, 255))
+            }
+            val rowFocused = ThemeUtils.makePillDrawable(this, accentFill, accent, 10f).apply {
+                setStroke(px(2), accent)
+            }
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                isFocusable = true
+                isFocusableInTouchMode = false
+                isClickable = true
+                background = rowNormal
+                setPadding(px(12), px(10), px(12), px(10))
+                layoutParams = LinearLayout.LayoutParams(
+                    android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+                    android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = px(7)
+                }
+                setOnFocusChangeListener { v, hasFocus ->
+                    v.background = if (hasFocus) rowFocused else rowNormal
+                    v.animate().scaleX(if (hasFocus) 1.02f else 1f).scaleY(if (hasFocus) 1.02f else 1f).setDuration(110).start()
+                }
+                setOnClickListener {
+                    dialog.dismiss()
+                    entry.action()
                 }
             }
-            .setNegativeButton("Fechar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
-            .setOnCancelListener { if (isInstantFullscreen) showFsOsdTemporarily() }
-            .show()
+            val iconBadge = TextView(this).apply {
+                text = entry.icon
+                textSize = 16f
+                gravity = android.view.Gravity.CENTER
+                layoutParams = LinearLayout.LayoutParams(px(36), px(36)).apply {
+                    marginEnd = px(12)
+                }
+                background = ThemeUtils.makePillDrawable(this@MainActivity, android.graphics.Color.argb(45, 255, 255, 255), android.graphics.Color.TRANSPARENT, 9f)
+                setTextColor(accent)
+            }
+            val textCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tView = TextView(this).apply {
+                text = entry.title
+                setTextColor(android.graphics.Color.WHITE)
+                textSize = 14f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+            }
+            val sView = TextView(this).apply {
+                text = entry.subtitle
+                setTextColor(android.graphics.Color.parseColor("#CBD5E1"))
+                textSize = 11.5f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.END
+            }
+            val chevron = TextView(this).apply {
+                text = "›"
+                setTextColor(accent)
+                textSize = 20f
+                setPadding(px(8), 0, px(2), 0)
+            }
+            textCol.addView(tView)
+            textCol.addView(sView)
+            row.addView(iconBadge)
+            row.addView(textCol)
+            row.addView(chevron)
+            rowsContainer.addView(row)
+            if (firstRow == null) firstRow = row
+        }
+        rowsScroll.addView(rowsContainer)
+        card.addView(rowsScroll)
+
+        // Subtle footer close hint
+        val hintRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(px(2), px(6), px(2), 0)
+        }
+        val hintTv = TextView(this).apply {
+            text = "▲▼ Navegar   •   OK Selecionar   •   Voltar Fechar"
+            setTextColor(android.graphics.Color.parseColor("#94A3B8"))
+            textSize = 10.5f
+            layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val closeBtn = TextView(this).apply {
+            text = "Fechar"
+            setTextColor(android.graphics.Color.WHITE)
+            textSize = 12f
+            setTypeface(null, android.graphics.Typeface.BOLD)
+            isFocusable = true
+            isClickable = true
+            val cNormal = ThemeUtils.makePillDrawable(this@MainActivity, surface, border, 8f)
+            val cFocus = ThemeUtils.makePillDrawable(this@MainActivity, accentFill, accent, 8f)
+            background = cNormal
+            setPadding(px(14), px(6), px(14), px(6))
+            setOnFocusChangeListener { v, f -> v.background = if (f) cFocus else cNormal }
+            setOnClickListener {
+                dialog.dismiss()
+                if (isInstantFullscreen) hideFsOsd()
+            }
+        }
+        hintRow.addView(hintTv)
+        hintRow.addView(closeBtn)
+        card.addView(hintRow)
+
+        dialog.setContentView(card)
+        dialog.setOnCancelListener {
+            if (isInstantFullscreen) showFsOsdTemporarily()
+        }
+        dialog.show()
+
+        val maxW = (resources.displayMetrics.widthPixels * 0.56f).toInt().coerceIn(px(340), px(520))
+        val mobileW = (resources.displayMetrics.widthPixels * 0.90f).toInt()
+        val finalW = if (DeviceUtils.isCompactMobile(this)) mobileW else maxW
+        dialog.window?.setLayout(finalW, android.view.ViewGroup.LayoutParams.WRAP_CONTENT)
+        firstRow?.requestFocus()
     }
 
     private fun showMiniAudioTracksDialog() {
