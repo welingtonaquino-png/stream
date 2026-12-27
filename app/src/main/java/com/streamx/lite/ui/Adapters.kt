@@ -1,5 +1,6 @@
 package com.streamx.lite.ui
 
+import android.graphics.Color
 import android.view.LayoutInflater
 import android.view.View
 import android.view.ViewGroup
@@ -55,17 +56,30 @@ class CategoryAdapter(
         return VH(b)
     }
 
+    private fun cleanCategoryDisplayName(raw: String): String {
+        val cleaned = raw
+            .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
+            .trim()
+        return if (cleaned.isNotEmpty()) cleaned else raw.trim()
+    }
+
     override fun onBindViewHolder(holder: VH, position: Int) {
         val item = items[position]
         val pinPrefix = if (item.isPinned) "📌 " else ""
         val lockPrefix = if (item.isLocked) "🔒 " else ""
-        val label = if (item.count > 0) "$pinPrefix$lockPrefix${item.name} (${item.count})" else "$pinPrefix$lockPrefix${item.name}"
-        holder.binding.tvCategoryName.text = label
-        holder.binding.tvCategoryName.isSelected = item.id == selectedId
-        holder.binding.tvCategoryName.setOnClickListener {
+        val displayName = cleanCategoryDisplayName(item.name)
+        holder.binding.tvCategoryName.text = "$pinPrefix$lockPrefix$displayName"
+        if (item.count > 0) {
+            holder.binding.tvCategoryCount.text = item.count.toString()
+            holder.binding.tvCategoryCount.visibility = View.VISIBLE
+        } else {
+            holder.binding.tvCategoryCount.visibility = View.GONE
+        }
+        holder.binding.root.isSelected = item.id == selectedId
+        holder.binding.root.setOnClickListener {
             onSelect(item)
         }
-        holder.binding.tvCategoryName.setOnLongClickListener {
+        holder.binding.root.setOnLongClickListener {
             onLongClick(item)
             true
         }
@@ -362,7 +376,32 @@ class ChannelGuideAdapter(
 
         holder.binding.root.isSelected = item.streamId == activeStreamId
         holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
-        holder.binding.tvName.text = item.name
+        val (cleanName, qualityTag) = splitChannelQuality(item.name)
+        holder.binding.tvName.text = cleanName
+        if (qualityTag != null && item.type == StreamType.LIVE) {
+            holder.binding.tvQualityBadge.text = qualityTag
+            holder.binding.tvQualityBadge.visibility = View.VISIBLE
+            when (qualityTag) {
+                "4K" -> {
+                    holder.binding.tvQualityBadge.setBackgroundResource(R.drawable.bg_badge_4k)
+                    holder.binding.tvQualityBadge.setTextColor(Color.parseColor("#FBBF24"))
+                }
+                "FHD" -> {
+                    holder.binding.tvQualityBadge.setBackgroundResource(R.drawable.bg_badge_fhd)
+                    holder.binding.tvQualityBadge.setTextColor(Color.parseColor("#38BDF8"))
+                }
+                "HD" -> {
+                    holder.binding.tvQualityBadge.setBackgroundResource(R.drawable.bg_badge_hd)
+                    holder.binding.tvQualityBadge.setTextColor(Color.parseColor("#60A5FA"))
+                }
+                else -> {
+                    holder.binding.tvQualityBadge.setBackgroundResource(R.drawable.bg_badge_sd)
+                    holder.binding.tvQualityBadge.setTextColor(Color.parseColor("#CBD5E1"))
+                }
+            }
+        } else {
+            holder.binding.tvQualityBadge.visibility = View.GONE
+        }
         holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
@@ -457,6 +496,23 @@ class ChannelGuideAdapter(
         holder.logoJob?.cancel()
         holder.logoJob = null
         super.onViewRecycled(holder)
+    }
+
+    private fun splitChannelQuality(raw: String): Pair<String, String?> {
+        val u = raw.uppercase()
+        val tag = when {
+            Regex("""(?:^|[\s\[\(\|\-])(4K|UHD|2160P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "4K"
+            Regex("""(?:^|[\s\[\(\|\-])(FHD|FULL\s*HD|1080P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "FHD"
+            Regex("""(?:^|[\s\[\(\|\-])(HD|720P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "HD"
+            Regex("""(?:^|[\s\[\(\|\-])(SD|480P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "SD"
+            else -> null
+        }
+        if (tag == null) return raw to null
+        val cleaned = raw
+            .replace(Regex("""(?i)[\s\[\(\|\-]*(?:4K|UHD|2160P|FULL\s*HD|FHD|1080P|720P|480P|HD|SD)[\s\]\)\|\-]*"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return (if (cleaned.isNotEmpty()) cleaned else raw) to tag
     }
 
     private fun bindEpg(b: ItemChannelEpgBinding, epg: EpgNowNext) {
@@ -622,8 +678,9 @@ class SeasonTabAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
-        b.tvCategoryName.setBackgroundResource(com.streamx.lite.R.drawable.bg_nav_pill)
-        b.tvCategoryName.setPadding(28, 0, 28, 0)
+        b.root.setBackgroundResource(R.drawable.bg_nav_pill)
+        b.root.setPadding(28, 0, 28, 0)
+        b.tvCategoryCount.visibility = View.GONE
         b.root.layoutParams = RecyclerView.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT
@@ -635,8 +692,9 @@ class SeasonTabAdapter(
         val season = seasons[position]
         val cnt = countsBySeason[season]
         holder.binding.tvCategoryName.text = if (cnt != null) "Temporada $season ($cnt)" else "Temporada $season"
-        holder.binding.tvCategoryName.isSelected = season == selected
-        holder.binding.tvCategoryName.setOnClickListener {
+        holder.binding.tvCategoryCount.visibility = View.GONE
+        holder.binding.root.isSelected = season == selected
+        holder.binding.root.setOnClickListener {
             selected = season
             notifyDataSetChanged()
             onSelect(season)

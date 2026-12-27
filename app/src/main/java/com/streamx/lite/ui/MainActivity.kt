@@ -609,6 +609,8 @@ class MainActivity : AppCompatActivity() {
         val showQuality = !favoritesMode && !continueMode && currentType == StreamType.LIVE
         binding.btnQualityFilter.visibility = if (showQuality) View.VISIBLE else View.GONE
         binding.btnQualityFilter.text = qualityFilterShortLabel(prefs.getLiveQualityFilter())
+        binding.liveQualityChipsBar.visibility = if (showQuality && !guideMode) View.VISIBLE else View.GONE
+        syncLiveQualityChips(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
 
         if (gridMode) {
@@ -984,6 +986,12 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnSync.setOnClickListener { runSync() }
         binding.btnQualityFilter.setOnClickListener { showLiveQualityFilterDialog() }
+        binding.chipQualAll.setOnClickListener { applyLiveQualityFilter(0) }
+        binding.chipQualBest.setOnClickListener { applyLiveQualityFilter(1) }
+        binding.chipQual4k.setOnClickListener { applyLiveQualityFilter(2) }
+        binding.chipQualFhd.setOnClickListener { applyLiveQualityFilter(3) }
+        binding.chipQualHd.setOnClickListener { applyLiveQualityFilter(4) }
+        binding.chipQualSd.setOnClickListener { applyLiveQualityFilter(5) }
         binding.btnSettings.setOnClickListener { showQuickMainMenuDialog() }
         binding.btnUpdate.setOnClickListener {
             updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
@@ -1098,6 +1106,23 @@ class MainActivity : AppCompatActivity() {
         else -> "Qualidade: Todas"
     }
 
+    private fun syncLiveQualityChips(mode: Int) {
+        binding.chipQualAll.isSelected = mode == 0
+        binding.chipQualBest.isSelected = mode == 1
+        binding.chipQual4k.isSelected = mode == 2
+        binding.chipQualFhd.isSelected = mode == 3
+        binding.chipQualHd.isSelected = mode == 4
+        binding.chipQualSd.isSelected = mode == 5
+    }
+
+    private fun applyLiveQualityFilter(mode: Int) {
+        prefs.setLiveQualityFilter(mode)
+        binding.btnQualityFilter.text = qualityFilterShortLabel(mode)
+        syncLiveQualityChips(mode)
+        Toast.makeText(this, "Filtro: ${qualityFilterShortLabel(mode)}", Toast.LENGTH_SHORT).show()
+        resetAndLoadStreams()
+    }
+
     private fun showLiveQualityFilterDialog() {
         val current = prefs.getLiveQualityFilter()
         val options = arrayOf(
@@ -1111,11 +1136,8 @@ class MainActivity : AppCompatActivity() {
         AlertDialog.Builder(this)
             .setTitle("Qualidade dos Canais ao Vivo")
             .setSingleChoiceItems(options, current) { dialog, which ->
-                prefs.setLiveQualityFilter(which)
-                binding.btnQualityFilter.text = qualityFilterShortLabel(which)
                 dialog.dismiss()
-                Toast.makeText(this, "Filtro: ${qualityFilterShortLabel(which)}", Toast.LENGTH_SHORT).show()
-                resetAndLoadStreams()
+                applyLiveQualityFilter(which)
             }
             .setNegativeButton("Fechar", null)
             .show()
