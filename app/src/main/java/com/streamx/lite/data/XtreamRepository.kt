@@ -452,25 +452,42 @@ class XtreamRepository(
                     }
                     val body = resp.body?.string().orEmpty()
                     val root = JsonParser.parseString(body).asJsonObject
-                    val plot = root.getAsJsonObject("info")?.get("plot")?.asString.orEmpty()
+                    val infoObj = if (root.has("info") && root.get("info").isJsonObject) root.getAsJsonObject("info") else null
+                    val plot = infoObj?.get("plot")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                    val rating = infoObj?.get("rating")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                    val year = infoObj?.get("releaseDate")?.takeIf { !it.isJsonNull }?.asString.orEmpty().take(4)
+                    val genre = infoObj?.get("genre")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                    val backdropUrl = try {
+                        val bp = infoObj?.get("backdrop_path")
+                        when {
+                            bp != null && bp.isJsonArray && bp.asJsonArray.size() > 0 -> bp.asJsonArray[0].asString.orEmpty()
+                            bp != null && bp.isJsonPrimitive -> bp.asString.orEmpty()
+                            else -> ""
+                        }
+                    } catch (_: Throwable) { "" }
+
                     val episodes = ArrayList<EpisodeItem>()
-                    val epsObj = root.getAsJsonObject("episodes")
+                    val epsObj = if (root.has("episodes") && root.get("episodes").isJsonObject) root.getAsJsonObject("episodes") else null
                     if (epsObj != null) {
                         for (seasonKey in epsObj.keySet()) {
                             val seasonNum = seasonKey.toIntOrNull() ?: 1
                             val arr = epsObj.getAsJsonArray(seasonKey) ?: continue
                             for (el in arr) {
                                 val obj = el.asJsonObject
-                                val id = obj.get("id")?.asString ?: continue
-                                val epNum = obj.get("episode_num")?.asInt ?: 0
-                                val title = obj.get("title")?.asString ?: "Episódio $epNum"
-                                val ext = obj.get("container_extension")?.asString ?: "mp4"
-                                episodes.add(EpisodeItem(id, seasonNum, epNum, title, ext))
+                                val id = obj.get("id")?.takeIf { !it.isJsonNull }?.asString ?: continue
+                                val epNum = obj.get("episode_num")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                                val title = obj.get("title")?.takeIf { !it.isJsonNull }?.asString ?: "Episódio $epNum"
+                                val ext = obj.get("container_extension")?.takeIf { !it.isJsonNull }?.asString ?: "mp4"
+                                val epInfo = if (obj.has("info") && obj.get("info").isJsonObject) obj.getAsJsonObject("info") else null
+                                val epThumb = epInfo?.get("movie_image")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                                val epPlot = epInfo?.get("plot")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                                val epDur = epInfo?.get("duration")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                                episodes.add(EpisodeItem(id, seasonNum, epNum, title, ext, epThumb, epPlot, epDur))
                             }
                         }
                     }
                     episodes.sortWith(compareBy({ it.season }, { it.episodeNum }))
-                    Result.success(SeriesDetails(plot, episodes))
+                    Result.success(SeriesDetails(plot, episodes, backdropUrl, rating, year, genre))
                 }
             } catch (e: Exception) {
                 Result.failure(e)

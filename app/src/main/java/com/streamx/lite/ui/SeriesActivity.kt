@@ -15,6 +15,7 @@ import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivitySeriesBinding
+import com.streamx.lite.model.Credentials
 import com.streamx.lite.model.EpisodeItem
 import com.streamx.lite.model.StreamType
 import kotlinx.coroutines.Dispatchers
@@ -26,10 +27,14 @@ class SeriesActivity : AppCompatActivity() {
     private lateinit var binding: ActivitySeriesBinding
     private lateinit var db: IptvDatabase
     private lateinit var epAdapter: EpisodeAdapter
+    private lateinit var creds: Credentials
     private var seriesId: String = ""
+    private var seriesName: String = ""
+    private var resolvedCoverUrl: String = ""
     private var allEpisodes: List<EpisodeItem> = emptyList()
     private var currentSeasonEpisodes: List<EpisodeItem> = emptyList()
     private var watchedIds: Set<String> = emptySet()
+    private var progressMap: Map<String, Int> = emptyMap()
 
     override fun attachBaseContext(newBase: Context) {
         super.attachBaseContext(ThemeUtils.wrapContextWithFontScale(newBase))
@@ -41,16 +46,16 @@ class SeriesActivity : AppCompatActivity() {
         binding = ActivitySeriesBinding.inflate(layoutInflater)
         setContentView(binding.root)
         binding.root.setBackgroundColor(ThemeUtils.bgColor(this))
-        binding.tvSeriesTitle.setTextColor(ThemeUtils.accentColor(this))
 
-        val creds = PrefsManager(this).getCredentials() ?: run {
+        creds = PrefsManager(this).getCredentials() ?: run {
             finish()
             return
         }
         db = IptvDatabase(this)
         seriesId = intent.getStringExtra("series_id").orEmpty()
-        val seriesName = intent.getStringExtra("series_name").orEmpty()
+        seriesName = intent.getStringExtra("series_name").orEmpty()
         val seriesCover = intent.getStringExtra("series_cover").orEmpty()
+        resolvedCoverUrl = seriesCover
 
         binding.tvSeriesTitle.text = seriesName
         binding.tvSeriesMeta.text = "Carregando episódios..."
@@ -59,14 +64,25 @@ class SeriesActivity : AppCompatActivity() {
         val artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(seriesName, isPoster = true)
 
+        fun applyHeroCover(url: String) {
+            resolvedCoverUrl = url
+            binding.ivSeriesPoster.load(url) {
+                size(220, 330)
+                placeholder(monogram)
+                error(monogram)
+            }
+            if (binding.ivSeriesBackdrop.drawable == null) {
+                binding.ivSeriesBackdrop.load(url) { size(640, 360) }
+            }
+        }
+
         fun resolveSeriesHeroCover() {
             lifecycleScope.launch {
                 val found = artworkResolver.resolveCoverByName(seriesName, StreamType.SERIES)
                 if (!found.isNullOrBlank()) {
-                    binding.ivSeriesPoster.load(found) {
-                        size(220, 330)
-                        placeholder(monogram)
-                        error(monogram)
+                    applyHeroCover(found)
+                    if (currentSeasonEpisodes.isNotEmpty()) {
+                        epAdapter.submit(currentSeasonEpisodes, watchedIds, progressMap, resolvedCoverUrl)
                     }
                     if (seriesId.isNotBlank()) {
                         withContext(Dispatchers.IO) { db.updateStreamIcon(seriesId, StreamType.SERIES, found) }
@@ -82,6 +98,7 @@ class SeriesActivity : AppCompatActivity() {
                 error(monogram)
                 listener(onError = { _, _ -> resolveSeriesHeroCover() })
             }
+            binding.ivSeriesBackdrop.load(seriesCover) { size(640, 360) }
         } else {
             binding.ivSeriesPoster.setImageDrawable(monogram)
             resolveSeriesHeroCover()
@@ -90,58 +107,55 @@ class SeriesActivity : AppCompatActivity() {
         binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
 
-        epAdapter = EpisodeAdapter { ep, idx ->
-            val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
-            val ids = ArrayList(currentSeasonEpisodes.map { it.id })
-            val titles = ArrayList(currentSeasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
-            val exts = ArrayList(currentSeasonEpisodes.map { it.containerExtension })
-
-            val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
-                putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
-                putExtra("url", url)
-                putExtra("stream_id", ep.id)
-                putExtra("series_id", seriesId)
-                putExtra("stream_type", StreamType.SERIES)
-                putStringArrayListExtra("ep_ids", ids)
-                putStringArrayListExtra("ep_titles", titles)
-                putStringArrayListExtra("ep_exts", exts)
-                putExtra("ep_index", idx)
-            }
-            startActivity(i)
-        }
+        epAdapter = EpisodeAdapter { ep, idx -> launchEpisode(ep, currentSeasonEpisodes, idx) }
         binding.rvEpisodes.adapter = epAdapter
 
         val repo = XtreamRepository(app.okHttpClient, db)
         lifecycleScope.launch {
             watchedIds = withContext(Dispatchers.IO) { db.getWatchedEpisodeIds(seriesId) }
+            progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
             val res = repo.getSeriesDetails(creds, seriesId)
             binding.progressSeries.visibility = View.GONE
 
             res.onSuccess { details ->
+                if (details.backdropUrl.isNotBlank()) {
+                    binding.ivSeriesBackdrop.load(details.backdropUrl) { size(800, 450) }
+                }
                 binding.tvSeriesPlot.text = details.plot.ifBlank { "Selecione a temporada e o episódio abaixo." }
                 allEpisodes = details.episodes
                 val seasons = allEpisodes.map { it.season }.distinct().sorted()
-                binding.tvSeriesMeta.text = "${seasons.size} temporada(s) • ${allEpisodes.size} episódio(s)"
-                val nextUnwatched = allEpisodes.firstOrNull { !watchedIds.contains(it.id) }
-                val targetSeason = nextUnwatched?.season ?: seasons.firstOrNull()
+                val counts = allEpisodes.groupingBy { it.season }.eachCount()
+
+                val metaBits = ArrayList<String>()
+                if (details.rating.isNotBlank() && details.rating != "0") metaBits.add("★ ${details.rating}")
+                if (details.year.isNotBlank()) metaBits.add(details.year)
+                if (details.genre.isNotBlank()) metaBits.add(details.genre.substringBefore(","))
+                metaBits.add("${seasons.size} temp. • ${allEpisodes.size} ep.")
+                binding.tvSeriesMeta.text = metaBits.joinToString("  •  ")
+
+                val resumeEp = findResumeOrNextEpisode()
+                val targetSeason = resumeEp?.season ?: seasons.firstOrNull()
 
                 binding.rvSeasons.adapter = SeasonTabAdapter(
                     seasons = seasons,
-                    initialSeason = targetSeason ?: 1
+                    initialSeason = targetSeason ?: 1,
+                    countsBySeason = counts
                 ) { selectedSeason ->
                     currentSeasonEpisodes = allEpisodes.filter { it.season == selectedSeason }
-                    epAdapter.submit(currentSeasonEpisodes, watchedIds)
+                    epAdapter.submit(currentSeasonEpisodes, watchedIds, progressMap, resolvedCoverUrl)
                 }
 
                 if (targetSeason != null) {
                     currentSeasonEpisodes = allEpisodes.filter { it.season == targetSeason }
-                    epAdapter.submit(currentSeasonEpisodes, watchedIds)
-                    val nextIdx = currentSeasonEpisodes.indexOfFirst { !watchedIds.contains(it.id) }.coerceAtLeast(0)
+                    epAdapter.submit(currentSeasonEpisodes, watchedIds, progressMap, resolvedCoverUrl)
+                    val targetIdx = resumeEp?.let { r -> currentSeasonEpisodes.indexOfFirst { it.id == r.id } }?.coerceAtLeast(0) ?: 0
                     val lm = binding.rvEpisodes.layoutManager as? LinearLayoutManager
-                    lm?.scrollToPositionWithOffset(nextIdx, 80)
-                    binding.rvEpisodes.post {
-                        binding.rvEpisodes.findViewHolderForAdapterPosition(nextIdx)?.itemView?.requestFocus()
-                    }
+                    lm?.scrollToPositionWithOffset(targetIdx, 80)
+                }
+
+                updateContinueHeroButton()
+                if (binding.btnContinueSeries.visibility == View.VISIBLE) {
+                    binding.btnContinueSeries.post { binding.btnContinueSeries.requestFocus() }
                 }
             }.onFailure { err ->
                 Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
@@ -150,12 +164,64 @@ class SeriesActivity : AppCompatActivity() {
         }
     }
 
+    private fun findResumeOrNextEpisode(): EpisodeItem? {
+        if (allEpisodes.isEmpty()) return null
+        // 1. Prefer an episode currently in progress (not yet finished)
+        val inProgress = allEpisodes.lastOrNull {
+            !watchedIds.contains(it.id) && (progressMap["${StreamType.SERIES}:${it.id}"] ?: 0) > 0
+        }
+        if (inProgress != null) return inProgress
+        // 2. Otherwise first unwatched episode
+        return allEpisodes.firstOrNull { !watchedIds.contains(it.id) } ?: allEpisodes.firstOrNull()
+    }
+
+    private fun updateContinueHeroButton() {
+        val target = findResumeOrNextEpisode()
+        if (target == null) {
+            binding.btnContinueSeries.visibility = View.GONE
+            return
+        }
+        val hasProgress = watchedIds.isNotEmpty() || (progressMap["${StreamType.SERIES}:${target.id}"] ?: 0) > 0
+        val verb = if (hasProgress) "Continuar" else "Assistir"
+        binding.btnContinueSeries.text = "▶ $verb T${target.season} • E${String.format("%02d", target.episodeNum)}"
+        binding.btnContinueSeries.visibility = View.VISIBLE
+        binding.btnContinueSeries.setOnClickListener {
+            val seasonEps = allEpisodes.filter { it.season == target.season }
+            val idx = seasonEps.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+            launchEpisode(target, seasonEps, idx)
+        }
+    }
+
+    private fun launchEpisode(ep: EpisodeItem, seasonEpisodes: List<EpisodeItem>, idx: Int) {
+        val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
+        val ids = ArrayList(seasonEpisodes.map { it.id })
+        val titles = ArrayList(seasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
+        val exts = ArrayList(seasonEpisodes.map { it.containerExtension })
+
+        val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
+            putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
+            putExtra("url", url)
+            putExtra("stream_id", ep.id)
+            putExtra("series_id", seriesId)
+            putExtra("stream_type", StreamType.SERIES)
+            putStringArrayListExtra("ep_ids", ids)
+            putStringArrayListExtra("ep_titles", titles)
+            putStringArrayListExtra("ep_exts", exts)
+            putExtra("ep_index", idx)
+        }
+        startActivity(i)
+    }
+
     override fun onResume() {
         super.onResume()
-        if (seriesId.isNotBlank() && currentSeasonEpisodes.isNotEmpty()) {
+        if (seriesId.isNotBlank() && allEpisodes.isNotEmpty()) {
             lifecycleScope.launch {
                 watchedIds = withContext(Dispatchers.IO) { db.getWatchedEpisodeIds(seriesId) }
-                epAdapter.submit(currentSeasonEpisodes, watchedIds)
+                progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
+                if (currentSeasonEpisodes.isNotEmpty()) {
+                    epAdapter.submit(currentSeasonEpisodes, watchedIds, progressMap, resolvedCoverUrl)
+                }
+                updateContinueHeroButton()
             }
         }
     }

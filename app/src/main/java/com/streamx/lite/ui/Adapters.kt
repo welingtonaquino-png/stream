@@ -612,6 +612,7 @@ class PosterGridAdapter(
 class SeasonTabAdapter(
     private val seasons: List<Int>,
     initialSeason: Int = seasons.firstOrNull() ?: 1,
+    private val countsBySeason: Map<Int, Int> = emptyMap(),
     private val onSelect: (Int) -> Unit
 ) : RecyclerView.Adapter<SeasonTabAdapter.VH>() {
 
@@ -621,16 +622,19 @@ class SeasonTabAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        b.tvCategoryName.setBackgroundResource(com.streamx.lite.R.drawable.bg_nav_pill)
+        b.tvCategoryName.setPadding(28, 0, 28, 0)
         b.root.layoutParams = RecyclerView.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.MATCH_PARENT
-        ).apply { marginEnd = 8 }
+        ).apply { marginEnd = 10 }
         return VH(b)
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
         val season = seasons[position]
-        holder.binding.tvCategoryName.text = "Temporada $season"
+        val cnt = countsBySeason[season]
+        holder.binding.tvCategoryName.text = if (cnt != null) "Temporada $season ($cnt)" else "Temporada $season"
         holder.binding.tvCategoryName.isSelected = season == selected
         holder.binding.tvCategoryName.setOnClickListener {
             selected = season
@@ -648,11 +652,20 @@ class EpisodeAdapter(
 
     private val items = ArrayList<EpisodeItem>()
     private var watchedIds: Set<String> = emptySet()
+    private var progressByEpId: Map<String, Int> = emptyMap()
+    private var fallbackCoverUrl: String = ""
 
-    fun submit(list: List<EpisodeItem>, watched: Set<String> = watchedIds) {
+    fun submit(
+        list: List<EpisodeItem>,
+        watched: Set<String> = watchedIds,
+        progressMap: Map<String, Int> = progressByEpId,
+        seriesCover: String = fallbackCoverUrl
+    ) {
         items.clear()
         items.addAll(list)
         watchedIds = watched
+        progressByEpId = progressMap
+        fallbackCoverUrl = seriesCover
         notifyDataSetChanged()
     }
 
@@ -666,10 +679,44 @@ class EpisodeAdapter(
     override fun onBindViewHolder(holder: VH, position: Int) {
         val ep = items[position]
         val watched = watchedIds.contains(ep.id)
-        val prefix = if (watched) "✓ " else ""
-        holder.binding.tvEpTitle.text = "${prefix}Episódio ${ep.episodeNum} — ${ep.title}"
-        val status = if (watched) "Assistido • " else ""
-        holder.binding.tvEpMeta.text = "${status}Temporada ${ep.season} • ${ep.containerExtension.uppercase()}"
+        val pct = if (watched) 100 else (progressByEpId["${StreamType.SERIES}:${ep.id}"] ?: 0)
+
+        val cleanTitle = ep.title.trim().ifBlank { "Episódio ${ep.episodeNum}" }
+        holder.binding.tvEpTitle.text = "${ep.episodeNum}. $cleanTitle"
+        holder.binding.tvEpWatchedBadge.visibility = if (watched) View.VISIBLE else View.GONE
+
+        val metaParts = ArrayList<String>()
+        metaParts.add("T${ep.season} • E${String.format("%02d", ep.episodeNum)}")
+        if (ep.duration.isNotBlank()) metaParts.add(ep.duration)
+        if (!watched && pct > 0) metaParts.add("Em $pct%")
+        holder.binding.tvEpMeta.text = metaParts.joinToString("  •  ")
+
+        if (ep.plot.isNotBlank()) {
+            holder.binding.tvEpPlot.text = ep.plot
+            holder.binding.tvEpPlot.visibility = View.VISIBLE
+        } else {
+            holder.binding.tvEpPlot.visibility = View.GONE
+        }
+
+        if (pct > 0) {
+            holder.binding.progressEp.progress = pct.coerceIn(1, 100)
+            holder.binding.progressEp.visibility = View.VISIBLE
+        } else {
+            holder.binding.progressEp.visibility = View.GONE
+        }
+
+        val thumb = ep.thumbUrl.ifBlank { fallbackCoverUrl }
+        val monogram = ArtworkFallbackResolver.createMonogramDrawable("E${ep.episodeNum}", isPoster = false)
+        if (thumb.isNotBlank()) {
+            holder.binding.ivEpThumb.load(thumb) {
+                size(264, 152)
+                placeholder(monogram)
+                error(monogram)
+            }
+        } else {
+            holder.binding.ivEpThumb.setImageDrawable(monogram)
+        }
+
         holder.binding.root.setOnClickListener { onClick(ep, position) }
     }
 

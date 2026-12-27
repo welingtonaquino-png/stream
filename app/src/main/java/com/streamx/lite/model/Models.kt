@@ -95,12 +95,19 @@ data class EpisodeItem(
     val season: Int,
     val episodeNum: Int,
     val title: String,
-    val containerExtension: String
+    val containerExtension: String,
+    val thumbUrl: String = "",
+    val plot: String = "",
+    val duration: String = ""
 )
 
 data class SeriesDetails(
     val plot: String,
-    val episodes: List<EpisodeItem>
+    val episodes: List<EpisodeItem>,
+    val backdropUrl: String = "",
+    val rating: String = "",
+    val year: String = "",
+    val genre: String = ""
 )
 
 data class VodDetails(

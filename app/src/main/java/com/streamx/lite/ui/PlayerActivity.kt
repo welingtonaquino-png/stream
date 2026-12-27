@@ -16,6 +16,11 @@ import android.view.GestureDetector
 import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
+import androidx.recyclerview.widget.RecyclerView
+import android.graphics.Color
+import android.widget.TextView
+import android.view.LayoutInflater
+import android.view.ViewGroup
 import android.widget.SeekBar
 import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
@@ -102,6 +107,9 @@ class PlayerActivity : AppCompatActivity() {
     private var lastScrubInputMs: Long = 0L
     private var scrubCommitJob: Job? = null
     private var introSkippedForEpisode: Boolean = false
+    private var skipIntroAutoDismissed: Boolean = false
+    private var skipIntroStage: Int = 0
+    private var skipIntroHideJob: Job? = null
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -177,12 +185,40 @@ class PlayerActivity : AppCompatActivity() {
             showHudBadge("Velocidade $label")
             showOverlayTemporarily()
         }
-        binding.btnEpisodes.setOnClickListener { showEpisodesPickerDialog() }
+        binding.btnEpisodes.setOnClickListener { toggleEpisodesDrawer() }
+        binding.btnCloseEpDrawer.setOnClickListener { closeEpisodesDrawer() }
         binding.btnSkipIntro.setOnClickListener {
-            introSkippedForEpisode = true
-            binding.btnSkipIntro.visibility = View.GONE
-            queueNetflixSeek(direction = 1, baseStepMs = 85_000L, immediateCommit = true)
-            showHudBadge("⏭ Abertura pulada (+1m 25s)")
+            val mp = vlcPlayer ?: return@setOnClickListener
+            val dur = mp.length
+            if (dur <= 0L) return@setOnClickListener
+            val jumpMs = if (skipIntroStage == 0) 95_000L else 30_000L
+            val target = (mp.time.coerceAtLeast(0L) + jumpMs).coerceAtMost((dur - 5_000L).coerceAtLeast(0L))
+            scrubCommitJob?.cancel()
+        skipIntroHideJob?.cancel()
+            scrubPendingTargetMs = -1L
+            userSeekingVod = false
+            binding.tvSeekPreviewPill.visibility = View.GONE
+            binding.root.post {
+                try {
+                    vlcPlayer?.setTime(target)
+                } catch (_: Throwable) {
+                }
+            }
+            if (skipIntroStage == 0) {
+                skipIntroStage = 1
+                introSkippedForEpisode = true
+                binding.btnSkipIntro.animate().cancel()
+                binding.btnSkipIntro.alpha = 1f
+                binding.btnSkipIntro.text = "Pular mais +30s ⏭"
+                binding.btnSkipIntro.visibility = View.VISIBLE
+                showHudBadge("Abertura pulada (+1m 35s)")
+                scheduleSkipIntroFadeOut(6500L)
+            } else {
+                showHudBadge("+30s")
+                binding.btnSkipIntro.animate().cancel()
+                binding.btnSkipIntro.alpha = 1f
+                scheduleSkipIntroFadeOut(4500L)
+            }
         }
         binding.tvEpgNext.setOnClickListener {
             val prog = currentNextEpg ?: return@setOnClickListener
@@ -288,10 +324,16 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvPlayerClock.visibility = if (show) View.VISIBLE else View.GONE
     }
 
-    private fun showOverlayTemporarily() {
+    private fun showOverlayTemporarily(focusTop: Boolean = false) {
+        val wasHidden = binding.topOverlay.visibility != View.VISIBLE
         binding.topOverlay.visibility = View.VISIBLE
         if (streamType != StreamType.LIVE) {
             binding.vodBottomBar.visibility = View.VISIBLE
+            if (focusTop) {
+                binding.btnTracks.post { binding.btnTracks.requestFocus() }
+            } else if (wasHidden || currentFocus == null || currentFocus?.id == binding.btnFavPlayer.id) {
+                binding.btnPlayPause.post { binding.btnPlayPause.requestFocus() }
+            }
         } else {
             binding.vodBottomBar.visibility = View.GONE
         }
@@ -307,6 +349,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun hideOverlay() {
         overlayHideJob?.cancel()
+        currentFocus?.clearFocus()
         binding.topOverlay.visibility = View.GONE
         binding.vodBottomBar.visibility = View.GONE
         updateCornerClockVisibility()
@@ -487,8 +530,13 @@ class PlayerActivity : AppCompatActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val drawerOpen = binding.drawerPanel.visibility == View.VISIBLE
+            val epDrawerOpen = binding.episodeDrawerPanel.visibility == View.VISIBLE
 
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (epDrawerOpen) {
+                    closeEpisodesDrawer()
+                    return true
+                }
                 if (drawerOpen) {
                     closeChannelDrawer()
                     return true
@@ -566,7 +614,7 @@ class PlayerActivity : AppCompatActivity() {
                         return true
                     }
                 }
-            } else if (streamType != StreamType.LIVE) {
+            } else if (streamType != StreamType.LIVE && !epDrawerOpen) {
                 val overlayFocused = isOverlayFocused()
                 val curId = currentFocus?.id
                 val directScrubFocus = !overlayFocused ||
@@ -581,10 +629,15 @@ class PlayerActivity : AppCompatActivity() {
                     }
                     KeyEvent.KEYCODE_MEDIA_REWIND -> { queueNetflixSeek(-1, 15_000L); return true }
                     KeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { queueNetflixSeek(1, 15_000L); return true }
-                    KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
+                    KeyEvent.KEYCODE_DPAD_UP -> {
                         if (binding.topOverlay.visibility != View.VISIBLE) {
-                            showOverlayTemporarily()
-                            binding.btnPlayPause.requestFocus()
+                            showOverlayTemporarily(focusTop = true)
+                            return true
+                        }
+                    }
+                    KeyEvent.KEYCODE_DPAD_DOWN -> {
+                        if (binding.topOverlay.visibility != View.VISIBLE) {
+                            showOverlayTemporarily(focusTop = false)
                             return true
                         }
                     }
@@ -1315,27 +1368,90 @@ class PlayerActivity : AppCompatActivity() {
         if (dismissed) nextEpCountdownDismissed = true
     }
 
-    private fun showEpisodesPickerDialog() {
+    private fun toggleEpisodesDrawer() {
+        if (binding.episodeDrawerPanel.visibility == View.VISIBLE) {
+            closeEpisodesDrawer()
+        } else {
+            openEpisodesDrawer()
+        }
+    }
+
+    private fun openEpisodesDrawer() {
         if (streamType != StreamType.SERIES || epIds.isEmpty()) return
-        val items = epIds.indices.map { idx ->
-            val mark = if (idx == epIndex) "▶ " else "   "
-            mark + epTitles.getOrElse(idx) { "Episódio ${idx + 1}" }
-        }.toTypedArray()
-        AlertDialog.Builder(this)
-            .setTitle("Episódios da Temporada")
-            .setItems(items) { _, which ->
-                if (which != epIndex) {
-                    playEpisodeAtIndex(which)
+        hideOverlay()
+        binding.rvPlayerEpisodes.layoutManager = LinearLayoutManager(this)
+        binding.rvPlayerEpisodes.adapter = PlayerEpisodeDrawerAdapter(
+            titles = epTitles,
+            activeIndex = epIndex,
+            onSelect = { idx ->
+                closeEpisodesDrawer()
+                if (idx != epIndex) {
+                    playEpisodeAtIndex(idx)
                 }
             }
-            .setNegativeButton("Fechar", null)
-            .show()
+        )
+        binding.episodeDrawerPanel.visibility = View.VISIBLE
+        binding.rvPlayerEpisodes.scrollToPosition(epIndex.coerceIn(0, (epIds.size - 1).coerceAtLeast(0)))
+        binding.rvPlayerEpisodes.post {
+            val vh = binding.rvPlayerEpisodes.findViewHolderForAdapterPosition(epIndex)
+            if (vh != null) {
+                vh.itemView.requestFocus()
+            } else {
+                binding.rvPlayerEpisodes.requestFocus()
+            }
+        }
+    }
+
+    private fun closeEpisodesDrawer() {
+        binding.episodeDrawerPanel.visibility = View.GONE
+        showOverlayTemporarily(focusTop = false)
+    }
+
+    private class PlayerEpisodeDrawerAdapter(
+        private val titles: List<String>,
+        private val activeIndex: Int,
+        private val onSelect: (Int) -> Unit
+    ) : RecyclerView.Adapter<PlayerEpisodeDrawerAdapter.VH>() {
+
+        class VH(itemView: View) : RecyclerView.ViewHolder(itemView) {
+            val tvNum: TextView = itemView.findViewById(R.id.tvPlayerEpNum)
+            val tvTitle: TextView = itemView.findViewById(R.id.tvPlayerEpTitle)
+            val tvState: TextView = itemView.findViewById(R.id.tvPlayerEpState)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val v = LayoutInflater.from(parent.context).inflate(R.layout.item_player_episode, parent, false)
+            return VH(v)
+        }
+
+        override fun getItemCount(): Int = titles.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val isCurrent = position == activeIndex
+            holder.tvNum.text = String.format("%02d", position + 1)
+            holder.tvTitle.text = titles.getOrElse(position) { "Episódio ${position + 1}" }
+            if (isCurrent) {
+                holder.tvState.text = "▶ ASSISTINDO AGORA"
+                holder.tvState.visibility = View.VISIBLE
+                holder.tvNum.setTextColor(Color.parseColor("#E50914"))
+            } else {
+                holder.tvState.visibility = View.GONE
+                holder.tvNum.setTextColor(Color.parseColor("#38BDF8"))
+            }
+            holder.itemView.setOnClickListener { onSelect(position) }
+        }
     }
 
     private fun playEpisodeAtIndex(targetIdx: Int) {
         cancelNextEpisodeCountdown(dismissed = false)
         nextEpCountdownDismissed = false
         introSkippedForEpisode = false
+        skipIntroAutoDismissed = false
+        skipIntroStage = 0
+        skipIntroHideJob?.cancel()
+        binding.btnSkipIntro.animate().cancel()
+        binding.btnSkipIntro.alpha = 1f
+        binding.btnSkipIntro.text = "Pular abertura ⏭"
         binding.btnSkipIntro.visibility = View.GONE
         val creds = prefs.getCredentials() ?: return
         if (targetIdx !in epIds.indices) return
@@ -1653,12 +1769,22 @@ class PlayerActivity : AppCompatActivity() {
                         val rem = (dur - pos).coerceAtLeast(0L)
                         binding.tvTotalTime.text = "-${formatTime(rem)}"
                         binding.seekVod.progress = ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
-                        val showSkip = streamType == StreamType.SERIES &&
-                            !introSkippedForEpisode &&
-                            !isTouchLocked &&
-                            dur > 600_000L &&
-                            pos in 5_000L..270_000L
-                        binding.btnSkipIntro.visibility = if (showSkip) View.VISIBLE else View.GONE
+                        if (skipIntroStage == 0) {
+                            if (pos < 5_000L) {
+                                skipIntroAutoDismissed = false
+                            }
+                            val inIntroWindow = streamType == StreamType.SERIES &&
+                                !introSkippedForEpisode &&
+                                !skipIntroAutoDismissed &&
+                                !isTouchLocked &&
+                                dur > 600_000L &&
+                                pos in 5_000L..180_000L
+                            if (inIntroWindow && binding.btnSkipIntro.visibility != View.VISIBLE) {
+                                showSkipIntroWithAutoFade(12_000L)
+                            } else if (!inIntroWindow && binding.btnSkipIntro.visibility == View.VISIBLE && skipIntroHideJob?.isActive != true) {
+                                fadeOutSkipIntro(markAutoDismissed = false)
+                            }
+                        }
                         if (streamType == StreamType.SERIES && epIndex >= 0 && epIndex + 1 < epIds.size &&
                             dur > 60_000L && rem in 1L..12_000L
                         ) {
@@ -1671,6 +1797,48 @@ class PlayerActivity : AppCompatActivity() {
                 delay(1000)
             }
         }
+    }
+
+    private fun showSkipIntroWithAutoFade(visibleDurationMs: Long) {
+        skipIntroHideJob?.cancel()
+        binding.btnSkipIntro.animate().cancel()
+        binding.btnSkipIntro.text = "Pular abertura ⏭"
+        binding.btnSkipIntro.alpha = 0f
+        binding.btnSkipIntro.visibility = View.VISIBLE
+        binding.btnSkipIntro.animate()
+            .alpha(1f)
+            .setDuration(300L)
+            .start()
+        scheduleSkipIntroFadeOut(visibleDurationMs)
+    }
+
+    private fun scheduleSkipIntroFadeOut(delayMs: Long) {
+        skipIntroHideJob?.cancel()
+        skipIntroHideJob = lifecycleScope.launch {
+            delay(delayMs)
+            fadeOutSkipIntro(markAutoDismissed = true)
+        }
+    }
+
+    private fun fadeOutSkipIntro(markAutoDismissed: Boolean) {
+        if (markAutoDismissed) {
+            skipIntroAutoDismissed = true
+        }
+        if (binding.btnSkipIntro.visibility != View.VISIBLE) return
+        val hadFocus = binding.btnSkipIntro.hasFocus()
+        binding.btnSkipIntro.animate().cancel()
+        binding.btnSkipIntro.animate()
+            .alpha(0f)
+            .setDuration(600L)
+            .withEndAction {
+                binding.btnSkipIntro.visibility = View.GONE
+                binding.btnSkipIntro.alpha = 1f
+                binding.btnSkipIntro.text = "Pular abertura ⏭"
+                if (hadFocus && binding.vodBottomBar.visibility == View.VISIBLE) {
+                    binding.btnPlayPause.requestFocus()
+                }
+            }
+            .start()
     }
 
     private fun formatTime(ms: Long): String {
