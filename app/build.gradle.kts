@@ -19,6 +19,11 @@ android {
         versionName = appVersionNameProp
 
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepoProp\"")
+
+        ndk {
+            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
+        }
+        resourceConfigurations += listOf("pt", "en")
     }
 
     signingConfigs {
@@ -58,6 +63,20 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+    }
+
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+        resources {
+            excludes += setOf(
+                "META-INF/DEPENDENCIES",
+                "META-INF/LICENSE*",
+                "META-INF/NOTICE*",
+                "DebugProbesKt.bin"
+            )
+        }
     }
 }
 
