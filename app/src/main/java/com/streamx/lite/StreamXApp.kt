@@ -28,6 +28,15 @@ import java.util.concurrent.TimeUnit
 
 class StreamXApp : Application(), ImageLoaderFactory {
 
+    companion object {
+        const val PREFS_BOOT_GUARD = "streamx_boot_guard"
+        const val KEY_LAST_CRASH_MS = "last_crash_ms"
+        const val KEY_LAST_CRASH_MSG = "last_crash_msg"
+        const val KEY_LAST_CRASH_FAST = "last_crash_fast"
+    }
+
+    private var processStartMs: Long = 0L
+
     lateinit var okHttpClient: OkHttpClient
         private set
 
@@ -80,6 +89,31 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
     override fun onCreate() {
         super.onCreate()
+        processStartMs = System.currentTimeMillis()
+        val prevCrashHandler = Thread.getDefaultUncaughtExceptionHandler()
+        Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+            try {
+                val now = System.currentTimeMillis()
+                val fastCrash = (now - processStartMs) < 15_000L
+                val summary = buildString {
+                    append(throwable.javaClass.simpleName)
+                    val m = throwable.message?.trim().orEmpty()
+                    if (m.isNotEmpty()) {
+                        append(": ")
+                        append(m.take(140))
+                    }
+                }
+                getSharedPreferences(PREFS_BOOT_GUARD, Context.MODE_PRIVATE)
+                    .edit()
+                    .putLong(KEY_LAST_CRASH_MS, now)
+                    .putString(KEY_LAST_CRASH_MSG, summary)
+                    .putBoolean(KEY_LAST_CRASH_FAST, fastCrash)
+                    .commit()
+            } catch (_: Throwable) {
+            }
+            prevCrashHandler?.uncaughtException(thread, throwable)
+        }
+
         registerActivityLifecycleCallbacks(object : ActivityLifecycleCallbacks {
             override fun onActivityResumed(activity: Activity) { currentActivityRef = WeakReference(activity) }
             override fun onActivityCreated(a: Activity, b: Bundle?) {}

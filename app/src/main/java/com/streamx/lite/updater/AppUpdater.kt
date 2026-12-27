@@ -16,6 +16,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.ConnectionSpec
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -137,6 +138,32 @@ class AppUpdater(
         }
     }
 
+    /**
+     * Fast pre-launch update check used by StartupGateActivity before LoginActivity / MainActivity.
+     * Returns Result.success(UpdateInfo) when a newer version is available,
+     * Result.success(null) when already up to date, or Result.failure on timeout/network error.
+     */
+    suspend fun checkLatestInfo(repo: String, timeoutMs: Long = 4000L): Result<UpdateInfo?> {
+        if (repo.isBlank() || !repo.contains("/")) {
+            return Result.failure(Exception("Repositório não configurado"))
+        }
+        val res = withTimeoutOrNull(timeoutMs) {
+            fetchLatestRelease(repo)
+        } ?: return Result.failure(Exception("Tempo esgotado"))
+
+        return res.map { info ->
+            if (isNewerVersion(info.versionName, BuildConfig.VERSION_NAME)) info else null
+        }
+    }
+
+    fun startDownloadAndInstall(
+        scope: CoroutineScope,
+        apkUrl: String,
+        onFailed: ((String) -> Unit)? = null
+    ) {
+        downloadAndInstall(scope, apkUrl, onFailed)
+    }
+
     private suspend fun fetchLatestRelease(repo: String): Result<UpdateInfo> = withContext(Dispatchers.IO) {
         // Primary: direct version.json from latest release (bypasses GitHub API CGNAT rate limit)
         try {
@@ -229,7 +256,7 @@ class AppUpdater(
             .show()
     }
 
-    private fun downloadAndInstall(scope: CoroutineScope, apkUrl: String) {
+    private fun downloadAndInstall(scope: CoroutineScope, apkUrl: String, onFailed: ((String) -> Unit)? = null) {
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 32, 48, 24)
@@ -302,13 +329,15 @@ class AppUpdater(
                 }
             }
 
-            dialog.dismiss()
+            try { dialog.dismiss() } catch (_: Exception) {}
             if (apkFile == null || !apkFile.exists()) {
+                val msg = errorMsg ?: "tente novamente"
                 Toast.makeText(
                     activity,
-                    "Falha ao baixar atualização: ${errorMsg ?: "tente novamente"}",
+                    "Falha ao baixar atualização: $msg",
                     Toast.LENGTH_LONG
                 ).show()
+                onFailed?.invoke(msg)
                 return@launch
             }
             installApk(apkFile)

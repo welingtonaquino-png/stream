@@ -10,7 +10,7 @@ import com.streamx.lite.model.StreamType
 import org.json.JSONArray
 import org.json.JSONObject
 
-class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 5) {
+class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 6) {
 
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
@@ -64,7 +64,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         if (oldVersion < 4) {
             createV4Tables(db)
         }
-        if (oldVersion < 5) {
+        if (oldVersion < 6) {
             createV5SearchColumn(db)
         }
     }
@@ -72,38 +72,45 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
     private fun createV5SearchColumn(db: SQLiteDatabase) {
         try {
             db.execSQL("ALTER TABLE streams ADD COLUMN search_name TEXT NOT NULL DEFAULT ''")
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             // Column already exists
         }
-        db.execSQL("CREATE INDEX IF NOT EXISTS idx_streams_search ON streams(type, search_name)")
-        backfillSearchNames(db)
-    }
-
-    fun backfillSearchNames(targetDb: SQLiteDatabase? = null) {
-        val db = targetDb ?: writableDatabase
-        val expr = buildSqlNormalizeExpr("name")
-        db.execSQL("UPDATE streams SET search_name = $expr WHERE search_name = ''")
-    }
-
-    private fun buildSqlNormalizeExpr(col: String): String {
-        var e = "LOWER($col)"
-        val pairs = listOf(
-            "á" to "a", "à" to "a", "â" to "a", "ã" to "a", "ä" to "a",
-            "Á" to "a", "À" to "a", "Â" to "a", "Ã" to "a", "Ä" to "a",
-            "é" to "e", "è" to "e", "ê" to "e", "ë" to "e",
-            "É" to "e", "È" to "e", "Ê" to "e", "Ë" to "e",
-            "í" to "i", "ì" to "i", "î" to "i", "ï" to "i",
-            "Í" to "i", "Ì" to "i", "Î" to "i", "Ï" to "i",
-            "ó" to "o", "ò" to "o", "ô" to "o", "õ" to "o", "ö" to "o",
-            "Ó" to "o", "Ò" to "o", "Ô" to "o", "Õ" to "o", "Ö" to "o",
-            "ú" to "u", "ù" to "u", "û" to "u", "ü" to "u",
-            "Ú" to "u", "Ù" to "u", "Û" to "u", "Ü" to "u",
-            "ç" to "c", "Ç" to "c", "ñ" to "n", "Ñ" to "n"
-        )
-        for ((from, to) in pairs) {
-            e = "REPLACE($e, '$from', '$to')"
+        try {
+            db.execSQL("CREATE INDEX IF NOT EXISTS idx_streams_search ON streams(type, search_name)")
+        } catch (_: Throwable) {
         }
-        return e
+    }
+
+    /**
+     * Populates accent-free `search_name` using safe batched prepared statements (zero deep SQL nesting,
+     * never crashes older Android TV Box SQLite builds). Runs lazily on Dispatchers.IO when searching.
+     */
+    fun backfillSearchNames(targetDb: SQLiteDatabase? = null) {
+        try {
+            val db = targetDb ?: writableDatabase
+            val rows = ArrayList<Pair<Long, String>>()
+            db.rawQuery("SELECT rowid, name FROM streams WHERE search_name = ''", null).use { c ->
+                while (c.moveToNext()) {
+                    rows.add(c.getLong(0) to (c.getString(1) ?: ""))
+                }
+            }
+            if (rows.isEmpty()) return
+            val stmt = db.compileStatement("UPDATE streams SET search_name = ? WHERE rowid = ?")
+            db.beginTransaction()
+            try {
+                for ((rowId, rawName) in rows) {
+                    stmt.bindString(1, normalizeForSearch(rawName))
+                    stmt.bindLong(2, rowId)
+                    stmt.executeUpdateDelete()
+                }
+                db.setTransactionSuccessful()
+            } finally {
+                db.endTransaction()
+                stmt.close()
+            }
+        } catch (_: Throwable) {
+            // Safe fallback: searchSmart will still work without crashing
+        }
     }
 
     private fun createV4Tables(db: SQLiteDatabase) {

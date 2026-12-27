@@ -182,7 +182,9 @@ class MainActivity : AppCompatActivity() {
             }
         })
 
-        updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
+        if (!StartupGateActivity.checkedThisSession) {
+            updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
+        }
         checkAccountExpirationSilently()
 
         lifecycleScope.launch {
