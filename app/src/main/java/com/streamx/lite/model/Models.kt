@@ -11,8 +11,16 @@ data class Credentials(
     val username: String,
     val password: String
 ) {
+    companion object {
+        const val M3U_USER_SENTINEL = "__M3U__"
+        fun forM3u(url: String): Credentials = Credentials(url.trim(), M3U_USER_SENTINEL, "")
+    }
+
+    val isM3u: Boolean
+        get() = username == M3U_USER_SENTINEL
+
     val cleanServer: String
-        get() = serverUrl.trim().trimEnd('/')
+        get() = if (isM3u) serverUrl.trim() else serverUrl.trim().trimEnd('/')
 
     fun apiUrl(action: String? = null, extra: String = ""): String {
         val base = "$cleanServer/player_api.php?username=$username&password=$password"
@@ -20,6 +28,9 @@ data class Credentials(
     }
 
     fun buildStreamUrl(item: StreamItem, preferHls: Boolean = false): String {
+        if (item.streamId.startsWith("http://") || item.streamId.startsWith("https://")) {
+            return item.streamId
+        }
         return when (item.type) {
             StreamType.LIVE -> {
                 val ext = if (preferHls) "m3u8" else "ts"

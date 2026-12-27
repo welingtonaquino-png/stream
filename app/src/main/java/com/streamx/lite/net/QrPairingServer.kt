@@ -19,13 +19,18 @@ import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Collections
 
+data class QrPairingPayload(
+    val credentials: Credentials?,
+    val syncData: JSONObject?
+)
+
 /**
- * Lightweight 100% local Wi-Fi HTTP server used by the TV Box on the Login screen
- * to receive Xtream Codes credentials from the mobile app (or a local phone browser)
- * via QR Code — no external cloud server needed.
+ * Lightweight 100% local Wi-Fi HTTP server used by the TV Box
+ * to receive Xtream Codes credentials, M3U playlist URLs, and/or
+ * Favorites + Categories + Watch History from the mobile app via QR Code.
  */
 class QrPairingServer(
-    private val onCredentialsReceived: (Credentials) -> Unit
+    private val onPayloadReceived: (QrPairingPayload) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
     private var workerThread: Thread? = null
@@ -80,7 +85,7 @@ class QrPairingServer(
 
     private fun handleClient(socket: Socket) {
         try {
-            socket.soTimeout = 5000
+            socket.soTimeout = 8000
             val input = BufferedInputStream(socket.getInputStream())
             val headerBytes = ByteArrayOutputStream()
             var prev3 = 0
@@ -124,7 +129,9 @@ class QrPairingServer(
             }
 
             if (method == "POST" && path.startsWith("/pair")) {
-                val bodyBuf = ByteArray(contentLength.coerceIn(0, 16384))
+                // Allow up to 2 MB for Favorites + Watch History sync payloads
+                val maxLen = contentLength.coerceIn(0, 2 * 1024 * 1024)
+                val bodyBuf = ByteArray(maxLen)
                 var readTotal = 0
                 while (readTotal < bodyBuf.size) {
                     val r = input.read(bodyBuf, readTotal, bodyBuf.size - readTotal)
@@ -133,12 +140,12 @@ class QrPairingServer(
                 }
                 val body = String(bodyBuf, 0, readTotal, Charsets.UTF_8)
 
-                val parsed = parseCredentials(body, contentType)
+                val parsed = parsePayload(body, contentType)
                 if (parsed == null) {
                     writeResponse(socket, 400, "application/json", """{"ok":false,"error":"invalid_payload"}""")
                     return
                 }
-                val (reqToken, creds) = parsed
+                val (reqToken, payload) = parsed
                 if (reqToken != token) {
                     writeResponse(socket, 403, "application/json", """{"ok":false,"error":"invalid_token"}""")
                     return
@@ -157,7 +164,7 @@ class QrPairingServer(
                 }
 
                 Handler(Looper.getMainLooper()).post {
-                    onCredentialsReceived(creds)
+                    onPayloadReceived(payload)
                 }
                 return
             }
@@ -172,12 +179,14 @@ class QrPairingServer(
         }
     }
 
-    private fun parseCredentials(body: String, contentType: String): Pair<String, Credentials>? {
+    private fun parsePayload(body: String, contentType: String): Pair<String, QrPairingPayload>? {
         return try {
             val reqToken: String
-            var server: String
-            val username: String
-            val password: String
+            var mode = "xtream"
+            var server = ""
+            var username = ""
+            var password = ""
+            var syncData: JSONObject? = null
 
             if (contentType.contains("application/x-www-form-urlencoded") || !body.trim().startsWith("{")) {
                 val map = mutableMapOf<String, String>()
@@ -190,22 +199,37 @@ class QrPairingServer(
                     }
                 }
                 reqToken = map["token"].orEmpty().trim()
+                mode = map["mode"].orEmpty().trim().ifBlank { "xtream" }
                 server = map["server"].orEmpty().trim()
                 username = map["username"].orEmpty().trim()
                 password = map["password"].orEmpty().trim()
             } else {
                 val obj = JSONObject(body)
                 reqToken = obj.optString("token").trim()
+                mode = obj.optString("mode", "xtream").trim()
                 server = obj.optString("server").trim()
                 username = obj.optString("username").trim()
                 password = obj.optString("password").trim()
+                syncData = obj.optJSONObject("sync_data")
             }
 
-            if (server.isEmpty() || username.isEmpty() || password.isEmpty()) return null
-            if (!server.startsWith("http://") && !server.startsWith("https://")) {
-                server = "http://$server"
+            val creds: Credentials? = when {
+                mode == "sync_only" -> null
+                mode == "m3u" || username == Credentials.M3U_USER_SENTINEL -> {
+                    if (server.isBlank()) null else {
+                        val url = if (server.startsWith("http://") || server.startsWith("https://")) server else "http://$server"
+                        Credentials.forM3u(url)
+                    }
+                }
+                server.isNotBlank() && username.isNotBlank() && password.isNotBlank() -> {
+                    val url = if (server.startsWith("http://") || server.startsWith("https://")) server else "http://$server"
+                    Credentials(url, username, password)
+                }
+                else -> null
             }
-            reqToken to Credentials(server, username, password)
+
+            if (creds == null && syncData == null) return null
+            reqToken to QrPairingPayload(creds, syncData)
         } catch (_: Exception) {
             null
         }
@@ -240,21 +264,31 @@ class QrPairingServer(
               <style>
                 body{background:#0d1321;color:#f1f5f9;font-family:sans-serif;padding:24px;max-width:420px;margin:auto}
                 h2{color:#38bdf8;margin-bottom:6px}
-                p{color:#94a3b8;font-size:14px}
+                h3{color:#cbd5e1;margin-top:24px;font-size:15px}
+                p{color:#94a3b8;font-size:13px}
                 input,button{width:100%;box-sizing:border-box;padding:12px;margin-top:10px;border-radius:8px;border:1px solid #334155;font-size:15px}
                 input{background:#1e293b;color:#fff}
-                button{background:#0284c7;color:#fff;font-weight:bold;border:none;margin-top:16px}
+                button{background:#0284c7;color:#fff;font-weight:bold;border:none;margin-top:14px}
               </style>
             </head>
             <body>
               <h2>Welington IPTV Player</h2>
-              <p>Envie os dados Xtream Codes para preencher na TV automaticamente:</p>
+              <p>Envie dados Xtream Codes ou uma Lista M3U direto para a TV:</p>
+              <h3>1. Conta Xtream Codes</h3>
               <form method="POST" action="/pair">
                 <input type="hidden" name="token" value="$token"/>
+                <input type="hidden" name="mode" value="xtream"/>
                 <input name="server" placeholder="URL do servidor (ex: http://servidor:8080)" required/>
                 <input name="username" placeholder="Usuário" required/>
                 <input name="password" type="password" placeholder="Senha" required/>
-                <button type="submit">Enviar para a TV</button>
+                <button type="submit">Enviar Xtream para a TV</button>
+              </form>
+              <h3>2. Lista M3U / M3U8</h3>
+              <form method="POST" action="/pair">
+                <input type="hidden" name="token" value="$token"/>
+                <input type="hidden" name="mode" value="m3u"/>
+                <input name="server" placeholder="URL completa da lista .m3u ou .m3u8" required/>
+                <button type="submit">Enviar Lista M3U para a TV</button>
               </form>
             </body>
             </html>

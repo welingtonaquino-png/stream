@@ -1,5 +1,6 @@
 package com.streamx.lite.ui
 
+import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.widget.LinearLayout
@@ -36,6 +37,11 @@ import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import android.graphics.Color
+import android.view.Gravity
+import android.widget.ImageView
+import android.widget.TextView
+import com.streamx.lite.net.QrPairingServer
 import com.streamx.lite.updater.AppUpdater
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -82,10 +88,15 @@ class MainActivity : AppCompatActivity() {
     private var searchQuery = ""
     private var globalSearchMode = false
 
+    private var pendingQrSendMode = "full"
+    private var pendingQrM3uUrl = ""
+    private var tvReceiveServer: QrPairingServer? = null
+    private var tvReceiveDialog: AlertDialog? = null
+
     private val qrScanLauncher = registerForActivityResult(ScanContract()) { result ->
         val scanned = result.contents?.trim().orEmpty()
         if (scanned.isNotBlank()) {
-            sendCredentialsToTv(scanned)
+            sendPayloadToTv(scanned)
         }
     }
 
@@ -96,6 +107,10 @@ class MainActivity : AppCompatActivity() {
 
     private var searchJob: Job? = null
     private var clockJob: Job? = null
+
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.wrapContextWithFontScale(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -116,6 +131,7 @@ class MainActivity : AppCompatActivity() {
 
         binding = ActivityMainBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        ThemeUtils.applyMainTheme(binding.root, binding.previewPanel, binding.categoriesPanel)
         binding.tvVersion.text = "v${BuildConfig.VERSION_NAME}"
 
         setupLists()
@@ -233,6 +249,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         clockJob?.cancel()
+        tvReceiveDialog?.dismiss()
+        tvReceiveServer?.stop()
+        tvReceiveServer = null
         releaseMiniPlayer()
         super.onDestroy()
     }
@@ -600,10 +619,12 @@ class MainActivity : AppCompatActivity() {
         val bufLabel = "Perfil de Buffer: $bufName"
         val clockLabel = if (prefs.isPlayerClockEnabled()) "Relógio no player: ATIVADO" else "Relógio no player: DESATIVADO"
         val bootLabel = if (prefs.isLaunchOnBoot()) "Iniciar ao ligar TV Box: ATIVADO" else "Iniciar ao ligar TV Box: DESATIVADO"
+        val themeLabel = "Tema Visual: ${ThemeUtils.themeName(prefs.getAppTheme())}"
+        val fontLabel = "Tamanho da Fonte (Grade): ${ThemeUtils.fontScaleName(prefs.getFontScaleMode())}"
 
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
-            "Enviar login para TV (Ler QR Code)",
+            "Parear Celular ↔ TV (QR Code / M3U / Favoritos)",
             protoLabel,
             decLabel,
             autoStartLabel,
@@ -615,7 +636,9 @@ class MainActivity : AppCompatActivity() {
             "Servidores / Perfis (Multi-lista)",
             "Reexibir categorias ocultas",
             pinLabel,
-            "Bloquear categorias +18 automaticamente"
+            "Bloquear categorias +18 automaticamente",
+            themeLabel,
+            fontLabel
         )
 
         AlertDialog.Builder(this)
@@ -623,7 +646,7 @@ class MainActivity : AppCompatActivity() {
             .setItems(options) { _, which ->
                 when (which) {
                     0 -> showAccountStatusDialog()
-                    1 -> launchQrScannerForTv()
+                    1 -> showQrTransferMenu()
                     2 -> {
                         val nextHls = !prefs.isPreferHlsLive()
                         prefs.setPreferHlsLive(nextHls)
@@ -696,9 +719,152 @@ class MainActivity : AppCompatActivity() {
                             loadCategoriesAndResetStreams()
                         }
                     }
+                    14 -> {
+                        val nextTheme = (prefs.getAppTheme() + 1) % 3
+                        prefs.setAppTheme(nextTheme)
+                        ThemeUtils.applyMainTheme(binding.root, binding.previewPanel, binding.categoriesPanel)
+                        Toast.makeText(this, "Tema: ${ThemeUtils.themeName(nextTheme)}", Toast.LENGTH_SHORT).show()
+                    }
+                    15 -> {
+                        val nextFont = (prefs.getFontScaleMode() + 1) % 3
+                        prefs.setFontScaleMode(nextFont)
+                        Toast.makeText(this, "Fonte: ${ThemeUtils.fontScaleName(nextFont)}", Toast.LENGTH_SHORT).show()
+                        recreate()
+                    }
                 }
             }
             .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun showQrTransferMenu() {
+        val items = arrayOf(
+            "Celular → TV: Enviar conta atual + Favoritos e Histórico",
+            "Celular → TV: Transferir lista M3U para a TV",
+            "Celular → TV: Sincronizar apenas Favoritos e Histórico",
+            "TV Box: Mostrar QR Code para receber do Celular"
+        )
+        AlertDialog.Builder(this)
+            .setTitle("Parear Celular ↔ TV (Wi-Fi Local)")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> {
+                        pendingQrSendMode = "full"
+                        pendingQrM3uUrl = ""
+                        launchQrScannerForTv()
+                    }
+                    1 -> promptM3uUrlAndScan()
+                    2 -> {
+                        pendingQrSendMode = "sync_only"
+                        pendingQrM3uUrl = ""
+                        launchQrScannerForTv()
+                    }
+                    3 -> showTvReceiveQrDialog()
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun promptM3uUrlAndScan() {
+        val input = EditText(this).apply {
+            hint = "http://servidor.com/lista.m3u"
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
+            setSingleLine(true)
+            if (creds.isM3u) setText(creds.cleanServer)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Transferir Lista M3U para a TV")
+            .setMessage("Confirme ou cole a URL da lista M3U para enviar via QR Code:")
+            .setView(input)
+            .setPositiveButton("Ler QR Code da TV") { _, _ ->
+                val raw = input.text.toString().trim()
+                if (raw.isBlank()) {
+                    Toast.makeText(this, "Informe a URL da lista M3U.", Toast.LENGTH_SHORT).show()
+                } else {
+                    pendingQrSendMode = "m3u"
+                    pendingQrM3uUrl = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
+                    launchQrScannerForTv()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showTvReceiveQrDialog() {
+        tvReceiveServer?.stop()
+        val server = QrPairingServer { payload ->
+            tvReceiveDialog?.dismiss()
+            tvReceiveServer?.stop()
+            tvReceiveServer = null
+
+            lifecycleScope.launch {
+                val syncedCount = payload.syncData?.let { data ->
+                    withContext(Dispatchers.IO) { db.importUserStateJson(data) }
+                } ?: 0
+                val newCreds = payload.credentials
+                if (newCreds != null) {
+                    prefs.saveCredentials(newCreds)
+                    creds = newCreds
+                    val kind = if (newCreds.isM3u) "Lista M3U" else "Conta"
+                    val extra = if (syncedCount > 0) " + $syncedCount itens" else ""
+                    Toast.makeText(this@MainActivity, "$kind recebida$extra! Sincronizando...", Toast.LENGTH_LONG).show()
+                    runSync()
+                } else if (syncedCount > 0) {
+                    Toast.makeText(this@MainActivity, "$syncedCount favoritos/histórico sincronizados!", Toast.LENGTH_LONG).show()
+                    loadCategoriesAndResetStreams()
+                }
+            }
+        }
+        val pairUrl = server.start()
+        if (pairUrl == null) {
+            Toast.makeText(this, "Conecte a TV Box ao Wi-Fi para gerar o QR Code.", Toast.LENGTH_LONG).show()
+            return
+        }
+        tvReceiveServer = server
+        val qrBitmap = try {
+            QrPairingServer.generateQrBitmap(pairUrl, 440)
+        } catch (e: Exception) {
+            server.stop()
+            tvReceiveServer = null
+            Toast.makeText(this, "Erro ao gerar QR Code: ${e.message}", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val dp = resources.displayMetrics.density
+        val pad = (16 * dp).toInt()
+        val qrSize = (220 * dp).toInt()
+        val container = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(pad, pad, pad, pad)
+        }
+        val ivQr = ImageView(this).apply {
+            setImageBitmap(qrBitmap)
+            setBackgroundColor(Color.WHITE)
+            val qrPad = (8 * dp).toInt()
+            setPadding(qrPad, qrPad, qrPad, qrPad)
+            layoutParams = LinearLayout.LayoutParams(qrSize, qrSize)
+        }
+        val tvHelp = TextView(this).apply {
+            text = "No celular, abra Configurações → Parear Celular ↔ TV e aponte para este código.\n\nRede local: http://${server.localIp}:${server.port}"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 13f
+            gravity = Gravity.CENTER
+            setPadding(0, (14 * dp).toInt(), 0, 0)
+        }
+        container.addView(ivQr)
+        container.addView(tvHelp)
+        tvReceiveDialog = AlertDialog.Builder(this)
+            .setTitle("Receber do Celular (QR Code)")
+            .setView(container)
+            .setNegativeButton("Cancelar") { _, _ ->
+                tvReceiveServer?.stop()
+                tvReceiveServer = null
+            }
+            .setOnDismissListener {
+                tvReceiveServer?.stop()
+                tvReceiveServer = null
+            }
             .show()
     }
 
@@ -712,7 +878,7 @@ class MainActivity : AppCompatActivity() {
         qrScanLauncher.launch(opts)
     }
 
-    private fun sendCredentialsToTv(scannedUrl: String) {
+    private fun sendPayloadToTv(scannedUrl: String) {
         val uri = try {
             Uri.parse(scannedUrl)
         } catch (_: Exception) {
@@ -725,22 +891,42 @@ class MainActivity : AppCompatActivity() {
         if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
             Toast.makeText(
                 this,
-                "QR Code inválido. Gere o código na tela de login da TV Box.",
+                "QR Code inválido. Gere o código na TV Box.",
                 Toast.LENGTH_LONG
             ).show()
             return
         }
 
         val postUrl = "http://$host:$port/pair"
-        Toast.makeText(this, "Enviando login para a TV...", Toast.LENGTH_SHORT).show()
+        val mode = pendingQrSendMode
+        val m3uUrl = pendingQrM3uUrl
+        Toast.makeText(this, "Enviando dados para a TV...", Toast.LENGTH_SHORT).show()
 
         lifecycleScope.launch(Dispatchers.IO) {
             val resultMsg = try {
+                val syncData = db.exportUserStateJson()
                 val payload = JSONObject().apply {
                     put("token", token)
-                    put("server", creds.serverUrl)
-                    put("username", creds.username)
-                    put("password", creds.password)
+                    when (mode) {
+                        "m3u" -> {
+                            put("mode", "m3u")
+                            put("server", m3uUrl)
+                            put("username", Credentials.M3U_USER_SENTINEL)
+                            put("password", "")
+                            put("sync_data", syncData)
+                        }
+                        "sync_only" -> {
+                            put("mode", "sync_only")
+                            put("sync_data", syncData)
+                        }
+                        else -> {
+                            put("mode", if (creds.isM3u) "m3u" else "xtream")
+                            put("server", creds.serverUrl)
+                            put("username", creds.username)
+                            put("password", creds.password)
+                            put("sync_data", syncData)
+                        }
+                    }
                 }.toString()
 
                 val body = payload.toRequestBody("application/json; charset=utf-8".toMediaType())
@@ -752,7 +938,11 @@ class MainActivity : AppCompatActivity() {
                 val app = application as StreamXApp
                 app.okHttpClient.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
-                        "Login enviado para a TV com sucesso!"
+                        when (mode) {
+                            "m3u" -> "Lista M3U enviada para a TV com sucesso!"
+                            "sync_only" -> "Favoritos e histórico enviados para a TV!"
+                            else -> "Conta + favoritos enviados para a TV com sucesso!"
+                        }
                     } else {
                         "A TV recusou o código (HTTP ${resp.code}). Gere um novo QR Code na TV."
                     }

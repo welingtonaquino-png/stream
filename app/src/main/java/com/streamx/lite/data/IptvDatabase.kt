@@ -7,6 +7,8 @@ import android.database.sqlite.SQLiteOpenHelper
 import com.streamx.lite.model.CategoryItem
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
+import org.json.JSONArray
+import org.json.JSONObject
 
 class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 4) {
 
@@ -552,5 +554,154 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             getStreamById(id, StreamType.LIVE)?.let { out.add(it) }
         }
         return out
+    }
+
+    fun exportUserStateJson(): JSONObject {
+        val root = JSONObject()
+        val db = readableDatabase
+
+        val favs = JSONArray()
+        db.rawQuery("SELECT stream_id, type FROM favorites", null).use { c ->
+            while (c.moveToNext()) {
+                favs.put(JSONObject().put("id", c.getString(0)).put("type", c.getString(1)))
+            }
+        }
+        root.put("favorites", favs)
+
+        val pinned = JSONArray()
+        db.rawQuery("SELECT category_id, type FROM pinned_categories", null).use { c ->
+            while (c.moveToNext()) {
+                pinned.put(JSONObject().put("id", c.getString(0)).put("type", c.getString(1)))
+            }
+        }
+        root.put("pinned_categories", pinned)
+
+        val hidden = JSONArray()
+        db.rawQuery("SELECT category_id, type FROM hidden_categories", null).use { c ->
+            while (c.moveToNext()) {
+                hidden.put(JSONObject().put("id", c.getString(0)).put("type", c.getString(1)))
+            }
+        }
+        root.put("hidden_categories", hidden)
+
+        val history = JSONArray()
+        db.rawQuery("SELECT stream_id, type, position_ms, duration_ms, updated_at FROM watch_history ORDER BY updated_at DESC LIMIT 200", null).use { c ->
+            while (c.moveToNext()) {
+                history.put(
+                    JSONObject()
+                        .put("id", c.getString(0))
+                        .put("type", c.getString(1))
+                        .put("pos", c.getLong(2))
+                        .put("dur", c.getLong(3))
+                        .put("ts", c.getLong(4))
+                )
+            }
+        }
+        root.put("watch_history", history)
+
+        val watched = JSONArray()
+        db.rawQuery("SELECT episode_id, series_id, updated_at FROM watched_episodes ORDER BY updated_at DESC LIMIT 500", null).use { c ->
+            while (c.moveToNext()) {
+                watched.put(
+                    JSONObject()
+                        .put("ep", c.getString(0))
+                        .put("series", c.getString(1))
+                        .put("ts", c.getLong(2))
+                )
+            }
+        }
+        root.put("watched_episodes", watched)
+        return root
+    }
+
+    fun importUserStateJson(root: JSONObject): Int {
+        var count = 0
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            root.optJSONArray("favorites")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val type = o.optString("type")
+                    if (id.isNotBlank() && type.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("stream_id", id)
+                            put("type", type)
+                        }
+                        db.insertWithOnConflict("favorites", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        count++
+                    }
+                }
+            }
+            root.optJSONArray("pinned_categories")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val type = o.optString("type")
+                    if (id.isNotBlank() && type.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("category_id", id)
+                            put("type", type)
+                        }
+                        db.insertWithOnConflict("pinned_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        count++
+                    }
+                }
+            }
+            root.optJSONArray("hidden_categories")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val type = o.optString("type")
+                    if (id.isNotBlank() && type.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("category_id", id)
+                            put("type", type)
+                        }
+                        db.insertWithOnConflict("hidden_categories", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        count++
+                    }
+                }
+            }
+            root.optJSONArray("watch_history")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val id = o.optString("id")
+                    val type = o.optString("type")
+                    if (id.isNotBlank() && type.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("stream_id", id)
+                            put("type", type)
+                            put("position_ms", o.optLong("pos", 0L))
+                            put("duration_ms", o.optLong("dur", 0L))
+                            put("updated_at", o.optLong("ts", System.currentTimeMillis()))
+                        }
+                        db.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        count++
+                    }
+                }
+            }
+            root.optJSONArray("watched_episodes")?.let { arr ->
+                for (i in 0 until arr.length()) {
+                    val o = arr.optJSONObject(i) ?: continue
+                    val ep = o.optString("ep")
+                    val series = o.optString("series")
+                    if (ep.isNotBlank() && series.isNotBlank()) {
+                        val cv = ContentValues().apply {
+                            put("episode_id", ep)
+                            put("series_id", series)
+                            put("updated_at", o.optLong("ts", System.currentTimeMillis()))
+                        }
+                        db.insertWithOnConflict("watched_episodes", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                        count++
+                    }
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+        return count
     }
 }

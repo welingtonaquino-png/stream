@@ -190,4 +190,16 @@ class PrefsManager(context: Context) {
     fun setSoftwareVideoDecoder(enabled: Boolean) {
         prefs.edit().putBoolean("sw_video_decoder", enabled).apply()
     }
+
+    // Visual theme: 0 = Azul Sky (padrao), 1 = AMOLED Preto Puro, 2 = Cinema Vermelho
+    fun getAppTheme(): Int = prefs.getInt("app_theme", 0)
+    fun setAppTheme(theme: Int) {
+        prefs.edit().putInt("app_theme", theme.coerceIn(0, 2)).apply()
+    }
+
+    // UI Font scale: 0 = Normal (1.0f), 1 = Grande (1.15f), 2 = Extra Grande (1.30f)
+    fun getFontScaleMode(): Int = prefs.getInt("font_scale_mode", 0)
+    fun setFontScaleMode(mode: Int) {
+        prefs.edit().putInt("font_scale_mode", mode.coerceIn(0, 2)).apply()
+    }
 }

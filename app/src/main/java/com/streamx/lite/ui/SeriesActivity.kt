@@ -1,5 +1,6 @@
 package com.streamx.lite.ui
 
+import android.content.Context
 import android.content.Intent
 import android.os.Bundle
 import android.view.View
@@ -28,11 +29,16 @@ class SeriesActivity : AppCompatActivity() {
     private var currentSeasonEpisodes: List<EpisodeItem> = emptyList()
     private var watchedIds: Set<String> = emptySet()
 
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.wrapContextWithFontScale(newBase))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         DeviceUtils.applyOrientationForDevice(this)
         binding = ActivitySeriesBinding.inflate(layoutInflater)
         setContentView(binding.root)
+        binding.root.setBackgroundColor(ThemeUtils.bgColor(this))
 
         val creds = PrefsManager(this).getCredentials() ?: run {
             finish()

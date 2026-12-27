@@ -23,9 +23,20 @@
             app:layout_constraintTop_toTopOf="parent"
             app:layout_constraintWidth_max="460dp">
 
+            <ImageView
+                android:id="@+id/ivLoginLogo"
+                android:layout_width="76dp"
+                android:layout_height="76dp"
+                android:layout_gravity="center_horizontal"
+                android:layout_marginBottom="10dp"
+                android:contentDescription="@string/app_name"
+                android:scaleType="fitCenter"
+                android:src="@mipmap/ic_launcher" />
+
             <TextView
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
+                android:gravity="center"
                 android:text="@string/app_name"
                 android:textColor="@color/sky_blue"
                 android:textSize="22sp"
@@ -36,6 +47,7 @@
                 android:layout_height="wrap_content"
                 android:layout_marginTop="4dp"
                 android:layout_marginBottom="18dp"
+                android:gravity="center"
                 android:text="@string/login_subtitle"
                 android:textColor="@color/text_secondary"
                 android:textSize="13sp" />
@@ -95,6 +107,18 @@
                 android:textStyle="bold" />
 
             <Button
+                android:id="@+id/btnM3uLogin"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginTop="10dp"
+                android:backgroundTint="@color/surface_elevated"
+                android:focusable="true"
+                android:text="Entrar com Lista M3U (.m3u / .m3u8)"
+                android:textAllCaps="false"
+                android:textColor="@color/text_primary"
+                android:textSize="14sp" />
+
+            <Button
                 android:id="@+id/btnQrLogin"
                 android:layout_width="match_parent"
                 android:layout_height="46dp"
@@ -106,6 +130,18 @@
                 android:textColor="@color/sky_blue"
                 android:textSize="14sp"
                 android:textStyle="bold" />
+
+            <Button
+                android:id="@+id/btnCheckUpdate"
+                android:layout_width="match_parent"
+                android:layout_height="40dp"
+                android:layout_marginTop="8dp"
+                android:backgroundTint="@color/surface_dark"
+                android:focusable="true"
+                android:text="Verificar atualizações"
+                android:textAllCaps="false"
+                android:textColor="@color/text_secondary"
+                android:textSize="13sp" />
 
             <ProgressBar
                 android:id="@+id/progressLogin"

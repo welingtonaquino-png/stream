@@ -21,6 +21,7 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -44,6 +45,30 @@ class XtreamRepository(
 
     suspend fun authenticate(creds: Credentials): Result<String> = withContext(Dispatchers.IO) {
         try {
+            if (creds.isM3u) {
+                val req = Request.Builder().url(creds.cleanServer).build()
+                client.newCall(req).execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        return@withContext Result.failure(Exception("Erro HTTP ${resp.code} ao baixar M3U"))
+                    }
+                    val stream = resp.body?.byteStream()
+                        ?: return@withContext Result.failure(Exception("Lista M3U vazia"))
+                    BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
+                        var checked = 0
+                        var valid = false
+                        while (checked < 30) {
+                            val line = br.readLine() ?: break
+                            checked++
+                            if (line.contains("#EXTM3U", ignoreCase = true) || line.contains("#EXTINF", ignoreCase = true)) {
+                                valid = true
+                                break
+                            }
+                        }
+                        if (!valid) return@withContext Result.failure(Exception("URL não parece ser uma lista M3U válida"))
+                    }
+                    return@withContext Result.success("Lista M3U")
+                }
+            }
             val req = Request.Builder().url(creds.apiUrl()).build()
             client.newCall(req).execute().use { resp ->
                 if (!resp.isSuccessful) {
@@ -66,6 +91,9 @@ class XtreamRepository(
     }
 
     suspend fun getAccountInfo(creds: Credentials): AccountInfo? = withContext(Dispatchers.IO) {
+        if (creds.isM3u) {
+            return@withContext AccountInfo("Lista M3U", 0L, "-", "-", false)
+        }
         try {
             val req = Request.Builder().url(creds.apiUrl()).build()
             client.newCall(req).execute().use { resp ->
@@ -99,6 +127,10 @@ class XtreamRepository(
         try {
             epgCache.evictAll()
             db.clearCatalog()
+            if (creds.isM3u) {
+                syncM3u(creds.cleanServer, onProgress)
+                return@withContext Result.success(Unit)
+            }
 
             onProgress("Sincronizando categorias Ao Vivo...")
             streamCategories(creds.apiUrl("get_live_categories"), StreamType.LIVE)
@@ -230,6 +262,7 @@ class XtreamRepository(
 
     suspend fun getShortEpgNowNext(creds: Credentials, streamId: String): EpgNowNext =
         withContext(Dispatchers.IO) {
+            if (creds.isM3u) return@withContext EpgNowNext(null, null)
             getCachedEpg(streamId)?.let { return@withContext it }
 
             epgSemaphore.withPermit {
@@ -377,6 +410,109 @@ class XtreamRepository(
                 skipValue()
                 ""
             }
+        }
+    }
+
+    private fun extractM3uAttr(line: String, attr: String): String {
+        val key = "$attr=\""
+        val start = line.indexOf(key, ignoreCase = true)
+        if (start < 0) return ""
+        val valStart = start + key.length
+        val end = line.indexOf('"', valStart)
+        return if (end > valStart) line.substring(valStart, end).trim() else ""
+    }
+
+    private fun syncM3u(m3uUrl: String, onProgress: (String) -> Unit) {
+        onProgress("Baixando lista M3U...")
+        val req = Request.Builder().url(m3uUrl).build()
+        client.newCall(req).execute().use { resp ->
+            if (!resp.isSuccessful) throw Exception("Erro HTTP ${resp.code} ao baixar M3U")
+            val stream = resp.body?.byteStream() ?: throw Exception("Resposta M3U vazia")
+
+            val sqlDb = db.writableDatabase
+            val catStmt = sqlDb.compileStatement(
+                "INSERT OR REPLACE INTO categories (id, type, name) VALUES (?, ?, ?)"
+            )
+            val streamStmt = sqlDb.compileStatement(
+                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext) VALUES (?, ?, ?, ?, ?, ?)"
+            )
+            val seenCats = HashSet<String>()
+            var totalCount = 0
+
+            sqlDb.beginTransaction()
+            try {
+                BufferedReader(InputStreamReader(stream, Charsets.UTF_8)).use { br ->
+                    var pendingName = ""
+                    var pendingGroup = "Geral"
+                    var pendingLogo = ""
+                    var hasExtInf = false
+
+                    while (true) {
+                        val rawLine = br.readLine() ?: break
+                        val line = rawLine.trim()
+                        if (line.isEmpty()) continue
+
+                        if (line.startsWith("#EXTINF", ignoreCase = true)) {
+                            pendingLogo = extractM3uAttr(line, "tvg-logo")
+                            pendingGroup = extractM3uAttr(line, "group-title").ifBlank { "Geral" }
+                            val commaIdx = line.lastIndexOf(',')
+                            pendingName = if (commaIdx >= 0 && commaIdx + 1 < line.length) {
+                                line.substring(commaIdx + 1).trim()
+                            } else {
+                                extractM3uAttr(line, "tvg-name").ifBlank { "Canal" }
+                            }
+                            hasExtInf = true
+                        } else if (!line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://"))) {
+                            val name = if (hasExtInf && pendingName.isNotBlank()) pendingName else "Stream ${totalCount + 1}"
+                            val lower = line.lowercase()
+                            val isVod = lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".avi") ||
+                                lower.contains("/movie/") || pendingGroup.contains("filme", ignoreCase = true) ||
+                                pendingGroup.contains("vod", ignoreCase = true)
+                            val type = if (isVod) StreamType.VOD else StreamType.LIVE
+                            val catName = if (hasExtInf) pendingGroup else "Geral"
+                            val catId = "m3u_${type}_${catName.lowercase().hashCode()}"
+
+                            if (seenCats.add(catId)) {
+                                catStmt.clearBindings()
+                                catStmt.bindString(1, catId)
+                                catStmt.bindString(2, type)
+                                catStmt.bindString(3, catName)
+                                catStmt.executeInsert()
+                            }
+
+                            val ext = when {
+                                lower.endsWith(".mkv") -> "mkv"
+                                lower.endsWith(".mp4") -> "mp4"
+                                lower.endsWith(".m3u8") -> "m3u8"
+                                else -> "ts"
+                            }
+
+                            streamStmt.clearBindings()
+                            streamStmt.bindString(1, line)
+                            streamStmt.bindString(2, type)
+                            streamStmt.bindString(3, name)
+                            streamStmt.bindString(4, catId)
+                            streamStmt.bindString(5, pendingLogo)
+                            streamStmt.bindString(6, ext)
+                            streamStmt.executeInsert()
+
+                            totalCount++
+                            if (totalCount % 500 == 0) {
+                                onProgress("Importando M3U: $totalCount itens...")
+                            }
+                            hasExtInf = false
+                            pendingName = ""
+                            pendingLogo = ""
+                        }
+                    }
+                }
+                sqlDb.setTransactionSuccessful()
+            } finally {
+                sqlDb.endTransaction()
+                catStmt.close()
+                streamStmt.close()
+            }
+            if (totalCount == 0) throw Exception("Nenhum canal encontrado na lista M3U")
         }
     }
 }
