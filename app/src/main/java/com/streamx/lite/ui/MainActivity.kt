@@ -115,7 +115,7 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 val now = System.currentTimeMillis()
                 if (now - lastBackPressMs < 2000L) {
-                    (application as StreamXApp).releaseSharedPlayer()
+                    releaseMiniPlayer()
                     finish()
                 } else {
                     lastBackPressMs = now
