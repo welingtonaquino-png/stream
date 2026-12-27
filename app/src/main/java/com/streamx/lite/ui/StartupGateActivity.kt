@@ -68,7 +68,7 @@ class StartupGateActivity : AppCompatActivity() {
 
         // Theme-aware colors with full try/catch so even a theme/pref bug can never crash this gate
         try {
-            val themeMode = PrefsManager(this).getThemeMode()
+            val themeMode = PrefsManager(this).getAppTheme()
             when (themeMode) {
                 ThemeUtils.THEME_AMOLED -> {
                     rootBgColor = Color.parseColor("#000000")
