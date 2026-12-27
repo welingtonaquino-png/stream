@@ -222,6 +222,33 @@ class SettingsPanelDialog(
                 callbacks.onShowSubtitleStyle { renderCards() }
             },
             SettingRow(
+                icon = "🌐",
+                title = "Fonte Extra de Legendas (Wyzie)",
+                desc = "OpenSubtitles já funciona grátis. Opcionalmente, cole uma chave gratuita do Wyzie Subs.",
+                value = if (prefs.getWyzieApiKey().isNotBlank()) "Chave ativa" else "OpenSubtitles",
+                highlightValue = prefs.getWyzieApiKey().isNotBlank()
+            ) {
+                val input = android.widget.EditText(activity).apply {
+                    hint = "Chave API do Wyzie Subs (opcional)"
+                    setText(prefs.getWyzieApiKey())
+                    setSingleLine(true)
+                }
+                androidx.appcompat.app.AlertDialog.Builder(activity)
+                    .setTitle("Chave API Wyzie Subs (Opcional)")
+                    .setMessage("O OpenSubtitles v3 já vem ativo sem conta. Se quiser mais fontes (SubDL, Podnapisi), cole sua chave gratuita de sub.wyzie.io:")
+                    .setView(input)
+                    .setPositiveButton("Salvar") { _, _ ->
+                        prefs.setWyzieApiKey(input.text?.toString().orEmpty())
+                        renderCards()
+                    }
+                    .setNeutralButton("Limpar") { _, _ ->
+                        prefs.setWyzieApiKey("")
+                        renderCards()
+                    }
+                    .setNegativeButton("Cancelar", null)
+                    .show()
+            },
+            SettingRow(
                 icon = "🕒",
                 title = "Relógio Fixo no Player",
                 desc = "Exibe discretamente a hora atual no canto superior durante a tela cheia.",

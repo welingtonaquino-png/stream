@@ -219,4 +219,10 @@ class PrefsManager(context: Context) {
     fun setCustomEpgUrl(url: String) {
         prefs.edit().putString("custom_epg_url", url.trim()).apply()
     }
+
+    // Optional Wyzie Subs API Key (free tier: 1,000 req/day) for extra subtitle sources
+    fun getWyzieApiKey(): String = prefs.getString("wyzie_api_key", "").orEmpty().trim()
+    fun setWyzieApiKey(key: String) {
+        prefs.edit().putString("wyzie_api_key", key.trim()).apply()
+    }
 }

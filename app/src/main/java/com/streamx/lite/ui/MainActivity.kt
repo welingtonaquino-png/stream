@@ -121,6 +121,7 @@ class MainActivity : AppCompatActivity() {
     private var focusUpdateJob: Job? = null
     private var isInstantFullscreen: Boolean = false
     private var fsOsdOpenedAtMs = 0L
+    private var fsExitedAtMs = 0L
     private var suppressNextCenterUp = false
     private var sideGuideLoadJob: Job? = null
     private var miniSideGuideAdapter: QuickChannelAdapter? = null
@@ -351,6 +352,9 @@ class MainActivity : AppCompatActivity() {
             artworkResolver = artworkResolver,
             creds = creds,
             onFocusChannel = { item, epg ->
+                if (android.os.SystemClock.elapsedRealtime() - fsExitedAtMs < 400L && previewChannel != null && item.streamId != previewChannel?.streamId) {
+                    return@ChannelGuideAdapter
+                }
                 focusedChannel = item
                 focusUpdateJob?.cancel()
                 focusUpdateJob = lifecycleScope.launch {
@@ -1865,11 +1869,112 @@ class MainActivity : AppCompatActivity() {
         enterInstantLiveFullscreen()
     }
 
+    private fun showLiveProgramImdbInfo(ch: StreamItem, customQuery: String? = null) {
+        val epgNow = repo.getCachedEpg(ch.streamId)?.now
+        val queryTitle = customQuery?.trim()?.ifBlank { null } ?: epgNow?.title?.trim().orEmpty()
+        if (queryTitle.isBlank()) {
+            promptLiveImdbManualSearch(ch, "")
+            return
+        }
+        Toast.makeText(this, "Buscando info no IMDb para "$queryTitle"...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val client = (application as StreamXApp).okHttpClient
+            val info = com.streamx.lite.data.LiveProgramInfoFetcher.fetch(
+                client = client,
+                rawTitle = queryTitle,
+                fallbackEpgDesc = epgNow?.description.orEmpty()
+            )
+            withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed) return@withContext
+                if (info == null) {
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle(queryTitle)
+                        .setMessage("Não encontramos detalhes no IMDb para "$queryTitle". Deseja buscar com outro nome?")
+                        .setPositiveButton("Digitar nome") { _, _ -> promptLiveImdbManualSearch(ch, queryTitle) }
+                        .setNegativeButton("Fechar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
+                        .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
+                        .show()
+                    return@withContext
+                }
+                val dp = resources.displayMetrics.density
+                val root = LinearLayout(this@MainActivity).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    setPadding((16 * dp).toInt(), (14 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+                }
+                if (info.posterUrl.isNotBlank()) {
+                    val iv = ImageView(this@MainActivity).apply {
+                        layoutParams = LinearLayout.LayoutParams((96 * dp).toInt(), (142 * dp).toInt()).apply {
+                            setMargins(0, 0, (14 * dp).toInt(), 0)
+                        }
+                        scaleType = ImageView.ScaleType.CENTER_CROP
+                        load(info.posterUrl) { crossfade(false) }
+                    }
+                    root.addView(iv)
+                }
+                val details = StringBuilder()
+                val headerMeta = listOfNotNull(
+                    info.imdbRating.takeIf { it.isNotBlank() }?.let { "★ $it IMDb" },
+                    info.year.takeIf { it.isNotBlank() },
+                    info.runtime.takeIf { it.isNotBlank() }
+                ).joinToString("  •  ")
+                if (headerMeta.isNotBlank()) details.append(headerMeta).append("
+")
+                if (info.genres.isNotBlank()) details.append("Gênero: ${info.genres}
+")
+                if (info.director.isNotBlank()) details.append("Direção: ${info.director}
+")
+                if (info.cast.isNotBlank()) details.append("Elenco: ${info.cast}
+")
+                if (info.synopsis.isNotBlank()) {
+                    details.append("
+").append(info.synopsis)
+                }
+                val scroll = android.widget.ScrollView(this@MainActivity).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, android.view.ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+                }
+                val tv = TextView(this@MainActivity).apply {
+                    text = details.toString().trim()
+                    setTextColor(androidx.core.content.ContextCompat.getColor(this@MainActivity, R.color.text_primary))
+                    textSize = 13f
+                    setLineSpacing(0f, 1.18f)
+                }
+                scroll.addView(tv)
+                root.addView(scroll)
+
+                AlertDialog.Builder(this@MainActivity)
+                    .setTitle("🎬 ${info.title}")
+                    .setView(root)
+                    .setNeutralButton("Outro nome") { _, _ -> promptLiveImdbManualSearch(ch, queryTitle) }
+                    .setNegativeButton("Fechar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
+                    .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
+                    .show()
+            }
+        }
+    }
+
+    private fun promptLiveImdbManualSearch(ch: StreamItem, prefill: String) {
+        val input = EditText(this).apply {
+            hint = "Digite o nome do filme ou série"
+            setText(prefill)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Buscar Filme / Série no IMDb")
+            .setView(input)
+            .setPositiveButton("Buscar") { _, _ ->
+                val q = input.text?.toString().orEmpty().trim()
+                if (q.isNotBlank()) showLiveProgramImdbInfo(ch, q)
+            }
+            .setNegativeButton("Cancelar") { _, _ -> if (isInstantFullscreen) hideFsOsd() }
+            .show()
+    }
+
     private fun showInstantFsOptionsDialog() {
         val ch = previewChannel ?: return
         fsOsdHideJob?.cancel()
         val favLabel = if (ch.isFavorite) "★ Remover dos Favoritos" else "☆ Adicionar aos Favoritos"
         val items = arrayOf(
+            "🎬 Info do Filme / Programa (IMDb)",
             "🔊 Faixa de Áudio",
             "💬 Legendas",
             "📐 Proporção da Tela",
@@ -1881,18 +1986,19 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Opções • ${ch.name}")
             .setItems(items) { _, which ->
                 when (which) {
-                    0 -> showMiniAudioTracksDialog()
-                    1 -> showMiniSubtitleTracksDialog()
-                    2 -> showMiniAspectRatioDialog()
-                    3 -> {
+                    0 -> showLiveProgramImdbInfo(ch)
+                    1 -> showMiniAudioTracksDialog()
+                    2 -> showMiniSubtitleTracksDialog()
+                    3 -> showMiniAspectRatioDialog()
+                    4 -> {
                         showFullDayEpgDialog(ch)
                         if (isInstantFullscreen) hideFsOsd()
                     }
-                    4 -> {
+                    5 -> {
                         binding.btnFsFav.performClick()
                         if (isInstantFullscreen) showFsOsdTemporarily()
                     }
-                    5 -> {
+                    6 -> {
                         exitInstantLiveFullscreen(keepPlaying = true)
                         openFullPlayer(ch)
                     }
@@ -2074,12 +2180,31 @@ class MainActivity : AppCompatActivity() {
             }
         }
 
-        val activeId = previewChannel?.streamId.orEmpty()
-        if (activeId.isNotBlank()) {
-            val pos = channelGuideAdapter.findPositionByStreamId(activeId)
+        fsExitedAtMs = android.os.SystemClock.elapsedRealtime()
+        focusUpdateJob?.cancel()
+        val activeCh = previewChannel
+        if (activeCh != null) {
+            focusedChannel = activeCh
+            channelGuideAdapter.setActiveStream(activeCh.streamId)
+            timelineEpgAdapter.setActiveStream(activeCh.streamId)
+            updatePreviewPanelInfo(activeCh, repo.getCachedEpg(activeCh.streamId))
+
+            val pos = channelGuideAdapter.findPositionByStreamId(activeCh.streamId)
             if (pos >= 0) {
+                (binding.rvStreams.layoutManager as? LinearLayoutManager)?.scrollToPositionWithOffset(pos, dpToPx(80))
                 binding.rvStreams.post {
                     binding.rvStreams.findViewHolderForAdapterPosition(pos)?.itemView?.requestFocus()
+                }
+            } else {
+                // Channel was switched from another category via Side Mini-Guide: align main list to its category
+                val targetCat = currentCategories.firstOrNull { it.id == activeCh.categoryId }
+                    ?: currentCategories.firstOrNull { it.id == "ALL" }
+                if (targetCat != null && targetCat.id != selectedCategoryId) {
+                    selectedCategoryId = targetCat.id
+                    selectedCategoryName = targetCat.name
+                    binding.btnMobileCategory.text = "Categoria: ${targetCat.name} ▾"
+                    categoryAdapter.setSelected(targetCat.id)
+                    resetAndLoadStreams()
                 }
             }
         }

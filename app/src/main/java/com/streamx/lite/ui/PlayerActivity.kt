@@ -641,6 +641,88 @@ class PlayerActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun searchOnlineSubtitles(queryTitle: String) {
+        val searchTitle = queryTitle.trim()
+        if (searchTitle.isBlank()) {
+            promptManualOnlineSubtitleSearch("")
+            return
+        }
+        Toast.makeText(this, "Buscando legendas PT-BR para "$searchTitle"...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val client = (application as StreamXApp).okHttpClient
+            val (cleaned, list) = com.streamx.lite.data.OnlineSubtitleSearcher.search(
+                client = client,
+                rawTitle = searchTitle,
+                isSeriesHint = (streamType == StreamType.SERIES),
+                wyzieApiKey = prefs.getWyzieApiKey()
+            )
+            withContext(Dispatchers.Main) {
+                if (isFinishing || isDestroyed) return@withContext
+                if (list.isEmpty()) {
+                    AlertDialog.Builder(this@PlayerActivity)
+                        .setTitle("Nenhuma legenda encontrada")
+                        .setMessage("Não encontramos legendas para "$cleaned". Tente buscar pelo nome original (em inglês).")
+                        .setPositiveButton("Digitar outro nome") { _, _ -> promptManualOnlineSubtitleSearch(cleaned) }
+                        .setNegativeButton("Fechar", null)
+                        .show()
+                    return@withContext
+                }
+                val names = list.map { it.label }.toTypedArray()
+                AlertDialog.Builder(this@PlayerActivity)
+                    .setTitle("Legendas Online • $cleaned")
+                    .setItems(names) { _, idx ->
+                        val chosen = list.getOrNull(idx) ?: return@setItems
+                        applyOnlineSubtitle(chosen)
+                    }
+                    .setNeutralButton("Outro nome") { _, _ -> promptManualOnlineSubtitleSearch(cleaned) }
+                    .setNegativeButton("Fechar", null)
+                    .show()
+            }
+        }
+    }
+
+    private fun promptManualOnlineSubtitleSearch(prefill: String) {
+        val input = android.widget.EditText(this).apply {
+            hint = "Nome do filme ou série (ex: Inception ou Breaking Bad S01E01)"
+            setText(prefill)
+            setSingleLine(true)
+        }
+        AlertDialog.Builder(this)
+            .setTitle("Buscar Legenda Online")
+            .setView(input)
+            .setPositiveButton("Buscar") { _, _ ->
+                val q = input.text?.toString().orEmpty().trim()
+                if (q.isNotBlank()) searchOnlineSubtitles(q)
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun applyOnlineSubtitle(item: com.streamx.lite.data.OnlineSubtitleItem) {
+        Toast.makeText(this, "Baixando legenda...", Toast.LENGTH_SHORT).show()
+        lifecycleScope.launch(Dispatchers.IO) {
+            val client = (application as StreamXApp).okHttpClient
+            val file = com.streamx.lite.data.OnlineSubtitleSearcher.downloadToCache(this@PlayerActivity, client, item)
+            withContext(Dispatchers.Main) {
+                if (file == null) {
+                    Toast.makeText(this@PlayerActivity, "Falha ao baixar a legenda. Tente outra opção.", Toast.LENGTH_SHORT).show()
+                    return@withContext
+                }
+                val ok = try {
+                    vlcPlayer?.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(file), true) == true
+                } catch (_: Throwable) {
+                    false
+                }
+                if (ok) {
+                    showHudBadge("Legenda aplicada ✓")
+                    Toast.makeText(this@PlayerActivity, "Legenda aplicada! Se precisar, ajuste a sincronia em Legendas.", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@PlayerActivity, "Não foi possível carregar o arquivo .srt.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
     private fun showSubtitleTracksDialog() {
         val mp = vlcPlayer ?: return
         val tracks = mp.spuTracks?.toList().orEmpty()
@@ -650,6 +732,11 @@ class PlayerActivity : AppCompatActivity() {
             val mark = if (t.id == currentId) " ✓" else ""
             labels.add((t.name ?: "Legenda ${t.id}") + mark)
         }
+        val onlineSubIdx = if (streamType != StreamType.LIVE) {
+            val idx = labels.size
+            labels.add("🌐 Buscar Legenda Online (PT-BR)")
+            idx
+        } else -1
         val extLocalIdx = labels.size
         labels.add("Carregar legenda local (.srt / .ass / .vtt)")
         val extUrlIdx = labels.size
@@ -665,7 +752,8 @@ class PlayerActivity : AppCompatActivity() {
             .setTitle(title)
             .setItems(labels.toTypedArray()) { _, which ->
                 when {
-                    which < extLocalIdx -> tracks.getOrNull(which)?.let { mp.setSpuTrack(it.id) }
+                    which < (if (onlineSubIdx >= 0) onlineSubIdx else extLocalIdx) -> tracks.getOrNull(which)?.let { mp.setSpuTrack(it.id) }
+                    onlineSubIdx >= 0 && which == onlineSubIdx -> searchOnlineSubtitles(binding.tvTitle.text?.toString().orEmpty())
                     which == extLocalIdx -> srtPickerLauncher.launch(arrayOf("*/*"))
                     which == extUrlIdx -> promptExternalSubtitleUrl()
                     which == syncBaseIdx -> {
