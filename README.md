@@ -2,7 +2,7 @@
 
 Player IPTV nativo (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibVLC 3.6.5 + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v4.5.1)
+## Principais Recursos (v4.6.0)
 
 ### Interface, Navegação & Desempenho
 - **Layout 3 Zonas na TV Box:** categorias à esquerda, guia de canais com EPG ao vivo no centro e painel de pré-visualização com Mini-Player à direita.
@@ -10,6 +10,7 @@ Player IPTV nativo (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibV
 - **Scroll Fluido 60fps & Foco D-Pad Travado:** selos em cache sem alocação por frame, busca de EPG/logos/preview com debounce inteligente ao rolar rápido, páginas de 100 itens com pré-carregamento antecipado e bloqueio de foco D-Pad para que a seta para baixo nunca volte ao início da lista.
 - **Cards de Capas & Hero Card de Séries:** pôsteres arredondados com gradiente inferior, animação suave de zoom no foco D-Pad, barra de progresso visual em filmes/séries iniciados e cabeçalho Hero Card com capa, sinopse e contagem de temporadas/episódios na tela de séries.
 - **Fallback Inteligente de Capas e Logos:** limpeza automática de prefixos IPTV (`BR |`, `4K`, `FHD`, `DUB/LEG`, etc.), busca em cascata gratuita (**iTunes BR/US → Wikipedia PT/EN → TVMaze** para filmes e séries; catálogo com +115 canais + detecção automática no `tv-logos` para TV ao vivo) e selos monograma coloridos com iniciais quando não houver imagem disponível.
+- **Tela de Configurações em 5 Seções:** painel dedicado em tela cheia (barra lateral na TV Box / abas no topo no celular) com cartões visuais, descrições e atualização instantânea para **Player & Áudio**, **Aparência**, **TV Box & Automação**, **Conta & Sync** e **Segurança & Sistema** (incluindo limpeza de cache de capas/logos).
 - **Temas Visuais & Tamanho da Fonte:** escolha entre **Azul Sky**, **AMOLED Preto Puro** e **Cinema Vermelho** (com cores de destaque dinâmicas) e ajuste o tamanho da fonte (`Normal`, `+15%`, `+30%`) em **⚙ Config**.
 - **Organização & Busca Global (`Tudo`):** segure **OK** em categorias para **Fixar no topo (📌)** ou **Ocultar**, busque simultaneamente em TV, Filmes e Séries no SQLite, alterne ordenação **Padrão / A–Z** e acesse o histórico dos últimos 10 canais.
 
