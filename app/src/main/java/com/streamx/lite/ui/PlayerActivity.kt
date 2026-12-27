@@ -49,6 +49,9 @@ import com.streamx.lite.data.XtreamRepository
 import com.streamx.lite.databinding.ActivityPlayerBinding
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
+import org.videolan.libvlc.LibVLC
+import org.videolan.libvlc.Media
+import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -62,6 +65,10 @@ class PlayerActivity : AppCompatActivity() {
     private lateinit var db: IptvDatabase
     private lateinit var prefs: PrefsManager
     private var player: ExoPlayer? = null
+    private var libVlc: LibVLC? = null
+    private var vlcPlayer: VlcMediaPlayer? = null
+    private var usingVlcEngine: Boolean = false
+    private var vlcOverlayJob: Job? = null
 
     private var primaryUrl: String = ""
     private var fallbackUrl: String = ""
@@ -75,7 +82,6 @@ class PlayerActivity : AppCompatActivity() {
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
     private var stallWatchdogJob: Job? = null
-    private var lastErrorTag: String = ""
     private val numberBuffer = StringBuilder()
     private var numberInputJob: Job? = null
     private var playerClockJob: Job? = null
@@ -149,10 +155,23 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnAspect.setOnClickListener {
             resizeIdx = (resizeIdx + 1) % resizeModes.size
-            binding.playerView.resizeMode = resizeModes[resizeIdx]
+            if (usingVlcEngine) {
+                vlcPlayer?.videoScale = when (resizeIdx) {
+                    1 -> VlcMediaPlayer.ScaleType.SURFACE_FILL
+                    2 -> VlcMediaPlayer.ScaleType.SURFACE_16_9
+                    else -> VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                }
+                showVlcOverlayTemporarily()
+            } else {
+                binding.playerView.resizeMode = resizeModes[resizeIdx]
+            }
         }
 
         binding.btnTracks.setOnClickListener {
+            if (usingVlcEngine) {
+                showVlcAudioTracksDialog()
+                return@setOnClickListener
+            }
             val p = player ?: return@setOnClickListener
             TrackSelectionDialogBuilder(this, "Áudio", p, C.TRACK_TYPE_AUDIO)
                 .setAllowAdaptiveSelections(false)
@@ -161,6 +180,10 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnSubtitles.setOnClickListener {
+            if (usingVlcEngine) {
+                showVlcSubtitleTracksDialog()
+                return@setOnClickListener
+            }
             val p = player ?: return@setOnClickListener
             TrackSelectionDialogBuilder(this, "Legendas", p, C.TRACK_TYPE_TEXT)
                 .setAllowAdaptiveSelections(false)
@@ -278,10 +301,18 @@ class PlayerActivity : AppCompatActivity() {
             }
 
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
-                if (binding.playerView.isControllerFullyVisible) {
-                    binding.playerView.hideController()
+                if (usingVlcEngine) {
+                    if (binding.topOverlay.visibility == View.VISIBLE) {
+                        hideVlcOverlay()
+                    } else {
+                        showVlcOverlayTemporarily()
+                    }
                 } else {
-                    binding.playerView.showController()
+                    if (binding.playerView.isControllerFullyVisible) {
+                        binding.playerView.hideController()
+                    } else {
+                        binding.playerView.showController()
+                    }
                 }
                 return true
             }
@@ -308,13 +339,13 @@ class PlayerActivity : AppCompatActivity() {
                 val dy = start.y - e2.y
                 if (gestureMode == 0) {
                     if (abs(dy) > abs(dx) && abs(dy) > 24f) {
-                        val w = binding.playerView.width.coerceAtLeast(1)
+                        val w = binding.root.width.coerceAtLeast(1)
                         gestureMode = if (start.x < w / 2f) 1 else 2
                     } else {
                         return false
                     }
                 }
-                val h = binding.playerView.height.coerceAtLeast(1).toFloat()
+                val h = binding.root.height.coerceAtLeast(1).toFloat()
                 val deltaPct = dy / (h * 0.65f)
                 if (gestureMode == 1) {
                     val nextB = (startBrightness + deltaPct).coerceIn(0.05f, 1.0f)
@@ -332,17 +363,19 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        binding.playerView.setOnTouchListener { _, ev ->
-            if (binding.drawerPanel.visibility == View.VISIBLE) return@setOnTouchListener false
+        val touchHandler = View.OnTouchListener { _, ev ->
+            if (binding.drawerPanel.visibility == View.VISIBLE) return@OnTouchListener false
             detector.onTouchEvent(ev)
         }
+        binding.playerView.setOnTouchListener(touchHandler)
+        binding.vlcVideoLayout.setOnTouchListener(touchHandler)
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
             !DeviceUtils.isTv(this) &&
-            player?.isPlaying == true
+            (player?.isPlaying == true || vlcPlayer?.isPlaying == true)
         ) {
             try {
                 val params = PictureInPictureParams.Builder()
@@ -519,7 +552,73 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun showVlcOverlayTemporarily() {
+        binding.topOverlay.visibility = View.VISIBLE
+        updateCornerClockVisibility()
+        vlcOverlayJob?.cancel()
+        vlcOverlayJob = lifecycleScope.launch {
+            delay(5000)
+            if (usingVlcEngine && binding.drawerPanel.visibility != View.VISIBLE) {
+                hideVlcOverlay()
+            }
+        }
+    }
+
+    private fun hideVlcOverlay() {
+        vlcOverlayJob?.cancel()
+        binding.topOverlay.visibility = View.GONE
+        updateCornerClockVisibility()
+    }
+
+    private fun showVlcAudioTracksDialog() {
+        val mp = vlcPlayer ?: return
+        val tracks = mp.audioTracks?.toList().orEmpty()
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "Nenhuma faixa de áudio adicional.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val currentId = mp.audioTrack
+        val labels = tracks.map { t ->
+            val mark = if (t.id == currentId) " ✓" else ""
+            (t.name ?: "Faixa ${t.id}") + mark
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Áudio (LibVLC)")
+            .setItems(labels) { _, which ->
+                tracks.getOrNull(which)?.let { mp.audioTrack = it.id }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
+    private fun showVlcSubtitleTracksDialog() {
+        val mp = vlcPlayer ?: return
+        val tracks = mp.spuTracks?.toList().orEmpty()
+        if (tracks.isEmpty()) {
+            Toast.makeText(this, "Nenhuma legenda disponível.", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val currentId = mp.spuTrack
+        val labels = tracks.map { t ->
+            val mark = if (t.id == currentId) " ✓" else ""
+            (t.name ?: "Legenda ${t.id}") + mark
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Legendas (LibVLC)")
+            .setItems(labels) { _, which ->
+                tracks.getOrNull(which)?.let { mp.spuTrack = it.id }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
     private fun togglePlayPause() {
+        if (usingVlcEngine) {
+            val mp = vlcPlayer ?: return
+            if (mp.isPlaying) mp.pause() else mp.play()
+            showVlcOverlayTemporarily()
+            return
+        }
         val p = player ?: return
         if (p.isPlaying) {
             p.pause()
@@ -640,7 +739,7 @@ class PlayerActivity : AppCompatActivity() {
         if (streamType != StreamType.LIVE) return
         cancelLiveStallWatchdog()
         stallWatchdogJob = lifecycleScope.launch {
-            delay(12000)
+            delay(7000)
             if (player !== exo) return@launch
             if (exo.playbackState != Player.STATE_READY || !exo.isPlaying) {
                 val app = application as StreamXApp
@@ -674,7 +773,6 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun toggleLiveProtocol() {
         if (streamType != StreamType.LIVE || fallbackUrl.isBlank()) return
-        val exo = player ?: return
         val app = application as StreamXApp
         cancelLiveStallWatchdog()
         reconnectJob?.cancel()
@@ -689,9 +787,15 @@ class PlayerActivity : AppCompatActivity() {
             if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS...",
             Toast.LENGTH_SHORT
         ).show()
+        if (usingVlcEngine) {
+            playUrlInVlc(nextUrl)
+            showVlcOverlayTemporarily()
+            return
+        }
+        val exo = player ?: return
         exo.stop()
         exo.clearMediaItems()
-        exo.setMediaItem((application as StreamXApp).buildMediaItem(nextUrl))
+        exo.setMediaItem(app.buildMediaItem(nextUrl))
         exo.prepare()
         exo.playWhenReady = true
         startLiveStallWatchdog(exo)
@@ -792,13 +896,18 @@ class PlayerActivity : AppCompatActivity() {
         updateProtocolButton()
         refreshFavoriteButton()
 
-        player?.let { exo ->
-            exo.stop()
-            exo.clearMediaItems()
-            exo.setMediaItem((application as StreamXApp).buildMediaItem(primaryUrl))
-            exo.prepare()
-            exo.playWhenReady = true
-            startLiveStallWatchdog(exo)
+        if (usingVlcEngine) {
+            playUrlInVlc(primaryUrl)
+            showVlcOverlayTemporarily()
+        } else {
+            player?.let { exo ->
+                exo.stop()
+                exo.clearMediaItems()
+                exo.setMediaItem((application as StreamXApp).buildMediaItem(primaryUrl))
+                exo.prepare()
+                exo.playWhenReady = true
+                startLiveStallWatchdog(exo)
+            }
         }
         loadShortEpg(currentStreamId)
     }
@@ -869,11 +978,111 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun initVlcPlayer() {
+        if (vlcPlayer != null || primaryUrl.isBlank()) return
+        val app = application as StreamXApp
+        app.releaseSharedPlayer()
+        usingVlcEngine = true
+        binding.playerView.visibility = View.GONE
+        binding.vlcVideoLayout.visibility = View.VISIBLE
+        updateProtocolButton()
+        binding.tvTechBadge.text = if (prefs.isSoftwareVideoDecoder()) "LibVLC • SW" else "LibVLC • HW"
+        binding.tvTechBadge.visibility = View.VISIBLE
+        showVlcOverlayTemporarily()
+
+        val cacheMs = when (prefs.getBufferProfile()) {
+            1 -> 2500
+            2 -> 5000
+            else -> 1500
+        }
+        val options = arrayListOf(
+            "--network-caching=$cacheMs",
+            "--live-caching=$cacheMs",
+            "--http-reconnect",
+            "--clock-jitter=0",
+            "--clock-synchro=0",
+            "--drop-late-frames",
+            "--skip-frames"
+        )
+        val vlc = LibVLC(this, options)
+        val mp = VlcMediaPlayer(vlc)
+        mp.attachViews(binding.vlcVideoLayout, null, false, false)
+        mp.setEventListener { event ->
+            when (event.type) {
+                VlcMediaPlayer.Event.Playing -> runOnUiThread {
+                    reconnectAttempts = 0
+                    binding.tvReconnectStatus.visibility = View.GONE
+                }
+                VlcMediaPlayer.Event.Buffering -> runOnUiThread {
+                    if (event.buffering >= 99f) {
+                        binding.tvReconnectStatus.visibility = View.GONE
+                    } else if (binding.tvReconnectStatus.visibility != View.VISIBLE) {
+                        binding.tvReconnectStatus.text = "Carregando ${event.buffering.toInt()}%..."
+                        binding.tvReconnectStatus.visibility = View.VISIBLE
+                    }
+                }
+                VlcMediaPlayer.Event.EncounteredError, VlcMediaPlayer.Event.EndReached -> runOnUiThread {
+                    if (vlcPlayer !== mp) return@runOnUiThread
+                    if (!triedFallback && fallbackUrl.isNotBlank()) {
+                        triedFallback = true
+                        updateProtocolButton()
+                        binding.tvReconnectStatus.text = if (isCurrentlyUsingHls()) "Alternando para HLS..." else "Alternando para MPEG-TS..."
+                        binding.tvReconnectStatus.visibility = View.VISIBLE
+                        playUrlInVlc(fallbackUrl)
+                    } else if (reconnectAttempts < 3) {
+                        reconnectAttempts++
+                        binding.tvReconnectStatus.text = "Reconectando ($reconnectAttempts/3)..."
+                        binding.tvReconnectStatus.visibility = View.VISIBLE
+                        reconnectJob?.cancel()
+                        reconnectJob = lifecycleScope.launch {
+                            delay(2000)
+                            playUrlInVlc(activeLiveUrl())
+                        }
+                    } else {
+                        binding.tvReconnectStatus.visibility = View.GONE
+                        Toast.makeText(this@PlayerActivity, "Sinal indisponível. Tente TS/HLS ou Externo.", Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        }
+        libVlc = vlc
+        vlcPlayer = mp
+        playUrlInVlc(activeLiveUrl())
+    }
+
+    private fun playUrlInVlc(url: String) {
+        val vlc = libVlc ?: return
+        val mp = vlcPlayer ?: return
+        val cacheMs = when (prefs.getBufferProfile()) {
+            1 -> 2500
+            2 -> 5000
+            else -> 1500
+        }
+        mp.stop()
+        val media = Media(vlc, Uri.parse(url)).apply {
+            setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
+            addOption(":network-caching=$cacheMs")
+            addOption(":live-caching=$cacheMs")
+            addOption(":http-reconnect")
+            addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
+        }
+        mp.media = media
+        media.release()
+        mp.play()
+    }
+
     private fun initPlayer() {
-        if (player != null || primaryUrl.isBlank()) return
+        if (player != null || vlcPlayer != null || primaryUrl.isBlank()) return
 
         val app = application as StreamXApp
         val isLive = streamType == StreamType.LIVE
+        if (isLive && prefs.isUseVlcForLive()) {
+            initVlcPlayer()
+            return
+        }
+        usingVlcEngine = false
+        binding.vlcVideoLayout.visibility = View.GONE
+        binding.playerView.visibility = View.VISIBLE
 
         val adoptingShared = isLive &&
             app.sharedPlayer != null &&
@@ -889,7 +1098,7 @@ class PlayerActivity : AppCompatActivity() {
             ExoPlayer.Builder(this, app.buildRenderersFactory())
                 .setLoadControl(loadControl)
                 .setMediaSourceFactory(app.buildMediaSourceFactory())
-                .setAudioAttributes(app.buildAudioAttributes(), false)
+                .setAudioAttributes(app.buildAudioAttributes(), true)
                 .build()
                 .also { app.applyTrackPreferences(it) }
         }
@@ -899,8 +1108,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (playbackState == Player.STATE_READY) {
                     cancelLiveStallWatchdog()
                     reconnectAttempts = 0
-                    lastErrorTag = ""
                     binding.tvReconnectStatus.visibility = View.GONE
+                    updateTechBadge()
                 } else if (playbackState == Player.STATE_BUFFERING && isLive) {
                     startLiveStallWatchdog(exo)
                 } else if (playbackState == Player.STATE_ENDED && isLive) {
@@ -939,11 +1148,6 @@ class PlayerActivity : AppCompatActivity() {
                         playNextEpisode()
                     }
                 }
-                updateTechBadge()
-            }
-
-            override fun onIsPlayingChanged(isPlaying: Boolean) {
-                updateTechBadge()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -956,8 +1160,6 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelLiveStallWatchdog()
-                lastErrorTag = error.errorCodeName
-                updateTechBadge()
                 if (!triedFallback && fallbackUrl.isNotBlank()) {
                     triedFallback = true
                     if (isLive) {
@@ -1037,6 +1239,24 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun releasePlayer() {
+        vlcOverlayJob?.cancel()
+        vlcPlayer?.let { mp ->
+            try {
+                mp.setEventListener(null)
+                mp.stop()
+                mp.detachViews()
+                mp.release()
+            } catch (_: Throwable) {
+            }
+        }
+        vlcPlayer = null
+        try {
+            libVlc?.release()
+        } catch (_: Throwable) {
+        }
+        libVlc = null
+        usingVlcEngine = false
+
         val app = application as StreamXApp
         val p = player
         playerListener?.let { p?.removeListener(it) }
@@ -1086,21 +1306,6 @@ class PlayerActivity : AppCompatActivity() {
             }
             val audioTag = listOf(codec, ch).filter { it.isNotBlank() }.joinToString(" ")
             if (audioTag.isNotBlank()) parts.add(audioTag)
-        }
-        if (streamType == StreamType.LIVE) {
-            parts.add(if (isCurrentlyUsingHls()) "HLS" else "TS")
-        }
-        val stateTag = when (exo.playbackState) {
-            Player.STATE_BUFFERING -> "BUF"
-            Player.STATE_READY -> if (exo.isPlaying) "PLAY" else "PAUSE"
-            Player.STATE_ENDED -> "END"
-            Player.STATE_IDLE -> "IDLE"
-            else -> ""
-        }
-        if (stateTag.isNotEmpty()) parts.add(stateTag)
-        if (lastErrorTag.isNotEmpty()) parts.add("ERR:$lastErrorTag")
-        if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
-            parts.add("SUP:${exo.playbackSuppressionReason}")
         }
         val sleepMin = (application as StreamXApp).getSleepRemainingMinutes()
         if (sleepMin > 0) parts.add("⏱ ${sleepMin}m")

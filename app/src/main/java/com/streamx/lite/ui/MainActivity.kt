@@ -606,6 +606,7 @@ class MainActivity : AppCompatActivity() {
         val subColorName = if (prefs.getSubtitleColor() == 1) "Amarela" else "Branca"
         val subLabel = "Legendas: $subSizeName / $subColorName"
 
+        val engineLabel = if (prefs.isUseVlcForLive()) "Motor Ao Vivo: LibVLC (Recomendado)" else "Motor Ao Vivo: ExoPlayer (Media3)"
         val protoLabel = if (prefs.isPreferHlsLive()) "Protocolo Ao Vivo: HLS (.m3u8)" else "Protocolo Ao Vivo: MPEG-TS (.ts)"
         val decLabel = if (prefs.isSoftwareVideoDecoder()) "Decodificador de Vídeo: Software (SW)" else "Decodificador de Vídeo: Hardware (HW)"
         val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2.5s)"; 2 -> "Estável (5s)"; else -> "Rápido (1.5s)" }
@@ -615,6 +616,7 @@ class MainActivity : AppCompatActivity() {
 
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
+            engineLabel,
             protoLabel,
             decLabel,
             autoStartLabel,
@@ -636,6 +638,16 @@ class MainActivity : AppCompatActivity() {
                 when (which) {
                     0 -> showAccountStatusDialog()
                     1 -> {
+                        val nextVlc = !prefs.isUseVlcForLive()
+                        prefs.setUseVlcForLive(nextVlc)
+                        app.releaseSharedPlayer()
+                        Toast.makeText(
+                            this,
+                            if (nextVlc) "Motor Ao Vivo: LibVLC ativado." else "Motor Ao Vivo: ExoPlayer (Media3) ativado.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    2 -> {
                         val nextHls = !prefs.isPreferHlsLive()
                         prefs.setPreferHlsLive(nextHls)
                         app.releaseSharedPlayer()
@@ -645,7 +657,7 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    2 -> {
+                    3 -> {
                         val nextSw = !prefs.isSoftwareVideoDecoder()
                         prefs.setSoftwareVideoDecoder(nextSw)
                         app.releaseSharedPlayer()
@@ -655,17 +667,17 @@ class MainActivity : AppCompatActivity() {
                             Toast.LENGTH_SHORT
                         ).show()
                     }
-                    3 -> {
+                    4 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    5 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    6 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
                         app.releaseSharedPlayer()
@@ -676,7 +688,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    7 -> {
                         val nextH = when (prefs.getMaxVideoHeight()) {
                             0 -> 1080
                             1080 -> 720
@@ -691,15 +703,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    7 -> {
+                    8 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    8 -> showSleepTimerDialog()
-                    9 -> showSubtitleStyleDialog()
-                    10 -> showServerProfilesDialog()
-                    11 -> {
+                    9 -> showSleepTimerDialog()
+                    10 -> showSubtitleStyleDialog()
+                    11 -> showServerProfilesDialog()
+                    12 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -708,8 +720,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    12 -> configureParentalPin()
-                    13 -> {
+                    13 -> configureParentalPin()
+                    14 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {

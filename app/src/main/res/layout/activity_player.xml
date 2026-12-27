@@ -14,6 +14,12 @@
         app:show_buffering="when_playing"
         app:use_controller="true" />
 
+    <org.videolan.libvlc.util.VLCVideoLayout
+        android:id="@+id/vlcVideoLayout"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone" />
+
     <!-- Channel Number Input OSD (Remote 0-9) -->
     <TextView
         android:id="@+id/tvNumberPad"

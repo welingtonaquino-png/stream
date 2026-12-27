@@ -190,4 +190,10 @@ class PrefsManager(context: Context) {
     fun setSoftwareVideoDecoder(enabled: Boolean) {
         prefs.edit().putBoolean("sw_video_decoder", enabled).apply()
     }
+
+    // Live TV engine: true = LibVLC (default, best IPTV compatibility), false = Media3 ExoPlayer
+    fun isUseVlcForLive(): Boolean = prefs.getBoolean("use_vlc_live", true)
+    fun setUseVlcForLive(useVlc: Boolean) {
+        prefs.edit().putBoolean("use_vlc_live", useVlc).apply()
+    }
 }

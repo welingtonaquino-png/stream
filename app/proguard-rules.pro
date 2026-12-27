@@ -3,3 +3,5 @@
 -dontwarn androidx.media3.decoder.ffmpeg.**
 -dontwarn okhttp3.**
 -dontwarn okio.**
+-keep class org.videolan.libvlc.** { *; }
+-dontwarn org.videolan.libvlc.**
