@@ -31,6 +31,7 @@ class SettingsPanelDialog(
         fun onShowSubtitleStyle(onUpdated: () -> Unit)
         fun onShowServerProfiles()
         fun onRestoreHiddenCategories()
+        fun onManagePreferredAffiliates(onUpdated: () -> Unit)
         fun onConfigureParentalPin(onUpdated: () -> Unit)
         fun onAutoBlockAdultCategories()
         fun onCheckUpdates()
@@ -327,6 +328,18 @@ class SettingsPanelDialog(
                 highlightValue = sleepMin > 0
             ) {
                 callbacks.onShowSleepTimer { renderCards() }
+            },
+            SettingRow(
+                icon = "📍",
+                title = "Filiais Preferidas (Ocultar Repetidas)",
+                desc = "Escolha apenas 1 filial por emissora (Globo, SBT, Record, Band...) para limpar o scroll de canais.",
+                value = run {
+                    val cnt = prefs.getAllPreferredAffiliates().size
+                    if (cnt == 0) "Todas visíveis" else "$cnt rede(s) filtrada(s)"
+                },
+                highlightValue = prefs.getAllPreferredAffiliates().isNotEmpty()
+            ) {
+                callbacks.onManagePreferredAffiliates { renderCards() }
             },
             SettingRow(
                 icon = "📅",

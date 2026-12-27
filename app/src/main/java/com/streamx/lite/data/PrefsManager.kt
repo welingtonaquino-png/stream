@@ -225,4 +225,34 @@ class PrefsManager(context: Context) {
     fun setWyzieApiKey(key: String) {
         prefs.edit().putString("wyzie_api_key", key.trim()).apply()
     }
+
+    // Preferred single affiliate per broadcast network family (hides duplicate regional affiliates in channel lists)
+    fun getPreferredAffiliateId(familyKey: String): String =
+        prefs.getString("pref_aff_id_$familyKey", "").orEmpty().trim()
+
+    fun getPreferredAffiliateName(familyKey: String): String =
+        prefs.getString("pref_aff_name_$familyKey", "").orEmpty().trim()
+
+    fun setPreferredAffiliate(familyKey: String, streamId: String, channelName: String) {
+        prefs.edit()
+            .putString("pref_aff_id_$familyKey", streamId.trim())
+            .putString("pref_aff_name_$familyKey", channelName.trim())
+            .apply()
+    }
+
+    fun clearPreferredAffiliate(familyKey: String) {
+        prefs.edit()
+            .remove("pref_aff_id_$familyKey")
+            .remove("pref_aff_name_$familyKey")
+            .apply()
+    }
+
+    fun getAllPreferredAffiliates(): Map<String, String> {
+        val map = LinkedHashMap<String, String>()
+        for (fam in XmltvEpgFallback.NETWORK_FAMILIES) {
+            val id = getPreferredAffiliateId(fam)
+            if (id.isNotEmpty()) map[fam] = id
+        }
+        return map
+    }
 }

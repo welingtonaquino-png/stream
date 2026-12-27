@@ -1085,6 +1085,9 @@ class MainActivity : AppCompatActivity() {
                     showServerProfilesDialog()
                 }
 
+                override fun onManagePreferredAffiliates(onUpdated: () -> Unit) {
+                    showPreferredAffiliatesDialog(onUpdated)
+                }
                 override fun onRestoreHiddenCategories() {
                     lifecycleScope.launch(Dispatchers.IO) {
                         val restored = db.unhideAllCategories()
@@ -1831,7 +1834,7 @@ class MainActivity : AppCompatActivity() {
                 } else if (continueMode) {
                     db.getContinueWatchingStreams(30)
                 } else {
-                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
+                    db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates())
                 }
             }
             if (!focusStreamId.isNullOrBlank()) {
@@ -1875,7 +1878,7 @@ class MainActivity : AppCompatActivity() {
         isLoadingPage = true
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()))
+                db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates())
             }
             if (page.isEmpty()) {
                 endReached = true
@@ -2075,6 +2078,56 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun showPreferredAffiliatesDialog(onUpdated: (() -> Unit)? = null) {
+        val families = com.streamx.lite.data.XmltvEpgFallback.NETWORK_FAMILIES
+        val labels = families.map { fam ->
+            val net = com.streamx.lite.data.XmltvEpgFallback.getNetworkDisplayName(fam)
+            val savedName = prefs.getPreferredAffiliateName(fam)
+            if (savedName.isNotBlank()) "📍 $net: só $savedName" else "👁️ $net: Todas visíveis"
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("Filiais Preferidas por Rede")
+            .setItems(labels) { _, idx ->
+                val fam = families[idx]
+                val net = com.streamx.lite.data.XmltvEpgFallback.getNetworkDisplayName(fam)
+                lifecycleScope.launch {
+                    val matches = withContext(Dispatchers.IO) {
+                        db.getAllLiveStreamsForFamily(fam, shouldHideBlocked())
+                    }
+                    if (matches.isEmpty()) {
+                        Toast.makeText(this@MainActivity, "Nenhuma filial da $net encontrada na sua lista.", Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    val curId = prefs.getPreferredAffiliateId(fam)
+                    val choices = ArrayList<String>(matches.size + 1)
+                    choices.add(if (curId.isBlank()) "✓ Mostrar todas as filiais ($net)" else "👁️ Mostrar todas as filiais ($net)")
+                    for (m in matches) {
+                        val mark = if (m.streamId == curId) "✓ " else ""
+                        choices.add("$mark${m.name}")
+                    }
+                    AlertDialog.Builder(this@MainActivity)
+                        .setTitle("Escolher filial única • $net")
+                        .setItems(choices.toTypedArray()) { _, which ->
+                            if (which == 0) {
+                                prefs.clearPreferredAffiliate(fam)
+                                Toast.makeText(this@MainActivity, "Todas as filiais da $net visíveis.", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val chosen = matches.getOrNull(which - 1) ?: return@setItems
+                                prefs.setPreferredAffiliate(fam, chosen.streamId, chosen.name)
+                                Toast.makeText(this@MainActivity, "Exibindo apenas '${chosen.name}' para $net.", Toast.LENGTH_LONG).show()
+                            }
+                            resetAndLoadStreams(focusStreamId = previewChannel?.streamId)
+                            onUpdated?.invoke()
+                        }
+                        .setNegativeButton("Voltar", null)
+                        .show()
+                }
+            }
+            .setNegativeButton("Fechar", null)
+            .show()
+    }
+
     private fun showInstantFsOptionsDialog() {
         val ch = previewChannel ?: return
         fsOsdHideJob?.cancel()
@@ -2167,10 +2220,37 @@ class MainActivity : AppCompatActivity() {
 
         val favTitle = if (ch.isFavorite) "Remover dos Favoritos" else "Adicionar aos Favoritos"
         val favSub = if (ch.isFavorite) "Tirar este canal da sua lista rápida" else "Salvar este canal nos seus favoritos"
-        val entries = listOf(
+        val famKey = com.streamx.lite.data.XmltvEpgFallback.getNetworkFamilyKey(ch.name)
+        val entries = ArrayList<OptEntry>()
+        entries.add(
             OptEntry("🎬", "Info do Filme / Programa", "Nota no IMDb, elenco, direção e sinopse") {
                 showLiveProgramImdbInfo(ch)
-            },
+            }
+        )
+        if (famKey != null) {
+            val netName = com.streamx.lite.data.XmltvEpgFallback.getNetworkDisplayName(famKey)
+            val currentPinned = prefs.getPreferredAffiliateId(famKey)
+            if (currentPinned == ch.streamId) {
+                entries.add(
+                    OptEntry("📍", "Mostrar todas as filiais ($netName)", "Voltar a exibir todas as afiliadas da rede na lista") {
+                        prefs.clearPreferredAffiliate(famKey)
+                        Toast.makeText(this, "Todas as filiais da $netName agora estão visíveis.", Toast.LENGTH_SHORT).show()
+                        resetAndLoadStreams(focusStreamId = ch.streamId)
+                        if (isInstantFullscreen) hideFsOsd()
+                    }
+                )
+            } else {
+                entries.add(
+                    OptEntry("📍", "Deixar só esta filial ($netName)", "Ocultar as outras filiais da $netName no scroll de canais") {
+                        prefs.setPreferredAffiliate(famKey, ch.streamId, ch.name)
+                        Toast.makeText(this, "Mantida apenas '${ch.name}' para $netName.", Toast.LENGTH_LONG).show()
+                        resetAndLoadStreams(focusStreamId = ch.streamId)
+                        if (isInstantFullscreen) hideFsOsd()
+                    }
+                )
+            }
+        }
+        entries.addAll(listOf(
             OptEntry("🔊", "Faixa de Áudio", "Alternar idioma ou trilha de som") {
                 showMiniAudioTracksDialog()
             },
@@ -2192,7 +2272,7 @@ class MainActivity : AppCompatActivity() {
                 exitInstantLiveFullscreen(keepPlaying = true)
                 openFullPlayer(ch, forceAdvancedPlayer = true)
             }
-        )
+        ))
 
         var firstRow: View? = null
         val rowsScroll = android.widget.ScrollView(this).apply {
@@ -2597,7 +2677,7 @@ class MainActivity : AppCompatActivity() {
         sideGuideLoadJob = lifecycleScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             val list = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0)
+                db.getStreamsPaged(StreamType.LIVE, catId, "", false, shouldHideBlocked(), 250, 0, preferredAffiliates = prefs.getAllPreferredAffiliates())
             }
             if (binding.miniSideGuide.visibility != View.VISIBLE) return@launch
             val activeId = previewChannel?.streamId.orEmpty()

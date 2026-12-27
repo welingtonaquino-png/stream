@@ -207,7 +207,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         hideBlocked: Boolean,
         limit: Int,
         offset: Int,
-        sortAlphabetical: Boolean = false
+        sortAlphabetical: Boolean = false,
+        preferredAffiliates: Map<String, String> = emptyMap()
     ): List<StreamItem> {
         val list = ArrayList<StreamItem>(limit)
         val db = readableDatabase
@@ -234,6 +235,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             args.add("%${query.trim()}%")
         }
 
+        val filterAffiliates = (type == StreamType.LIVE && !favoritesOnly && query.isBlank() && preferredAffiliates.isNotEmpty())
+        val limitClause = if (filterAffiliates) "" else "LIMIT $limit OFFSET $offset"
         val sql = """
             SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
                    CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
@@ -242,22 +245,37 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
             $where
             ${if (sortAlphabetical) "ORDER BY s.name COLLATE NOCASE ASC" else "ORDER BY s.rowid ASC"}
-            LIMIT $limit OFFSET $offset
+            $limitClause
         """.trimIndent()
 
         db.rawQuery(sql, args.toTypedArray()).use { c ->
+            var skipped = 0
             while (c.moveToNext()) {
+                val sid = c.getString(0)
+                val name = c.getString(1)
+                if (filterAffiliates) {
+                    val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
+                    if (fam != null) {
+                        val keptId = preferredAffiliates[fam]
+                        if (keptId != null && keptId != sid) continue
+                    }
+                    if (skipped < offset) {
+                        skipped++
+                        continue
+                    }
+                }
                 list.add(
                     StreamItem(
-                        streamId = c.getString(0),
-                        name = c.getString(1),
+                        streamId = sid,
+                        name = name,
                         type = c.getString(2),
                         categoryId = c.getString(3),
-                        iconUrl = c.getString(4),
-                        containerExtension = c.getString(5),
+                        iconUrl = c.getString(4) ?: "",
+                        containerExtension = c.getString(5) ?: "",
                         isFavorite = c.getInt(6) == 1
                     )
                 )
+                if (filterAffiliates && list.size >= limit) break
             }
         }
         return list
@@ -773,5 +791,39 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             db.endTransaction()
         }
         return count
+    }
+
+    fun getAllLiveStreamsForFamily(familyKey: String, hideBlocked: Boolean): List<StreamItem> {
+        val list = ArrayList<StreamItem>()
+        val db = readableDatabase
+        val where = if (hideBlocked) "WHERE s.type = ? AND pb.category_id IS NULL" else "WHERE s.type = ?"
+        val sql = """
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            $where
+            ORDER BY s.name COLLATE NOCASE ASC
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(StreamType.LIVE)).use { c ->
+            while (c.moveToNext()) {
+                val name = c.getString(1)
+                if (XmltvEpgFallback.getNetworkFamilyKey(name) == familyKey) {
+                    list.add(
+                        StreamItem(
+                            streamId = c.getString(0),
+                            name = name,
+                            type = c.getString(2),
+                            categoryId = c.getString(3),
+                            iconUrl = c.getString(4) ?: "",
+                            containerExtension = c.getString(5) ?: "",
+                            isFavorite = c.getInt(6) == 1
+                        )
+                    )
+                }
+            }
+        }
+        return list
     }
 }

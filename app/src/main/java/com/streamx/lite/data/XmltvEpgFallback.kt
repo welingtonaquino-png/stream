@@ -436,6 +436,18 @@ object XmltvEpgFallback {
      * excluding distinct sister channels like GloboNews, Record News, BandSports, etc.
      * Returns null when the channel does not belong to a known affiliate family.
      */
+    val NETWORK_FAMILIES = listOf("globo", "sbt", "record", "band", "redetv", "cultura")
+
+    fun getNetworkDisplayName(familyKey: String): String = when (familyKey) {
+        "globo" -> "Globo"
+        "sbt" -> "SBT"
+        "record" -> "Record"
+        "band" -> "Band"
+        "redetv" -> "RedeTV!"
+        "cultura" -> "TV Cultura"
+        else -> familyKey.replaceFirstChar { it.uppercase() }
+    }
+
     fun getNetworkFamilyKey(rawChannelName: String): String? {
         val norm = normalizeName(rawChannelName)
         if (norm.length < 3) return null
