@@ -168,7 +168,7 @@ class PlayerActivity : AppCompatActivity() {
         }
 
         binding.btnExternal.setOnClickListener {
-            openExternalPlayer(primaryUrl)
+            openExternalPlayer(activeLiveUrl())
         }
 
         binding.rvQuickChannels.layoutManager = LinearLayoutManager(this)
@@ -652,7 +652,7 @@ class PlayerActivity : AppCompatActivity() {
                     binding.tvReconnectStatus.visibility = View.VISIBLE
                     exo.stop()
                     exo.clearMediaItems()
-                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.setMediaItem((application as StreamXApp).buildMediaItem(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
                     startLiveStallWatchdog(exo)
@@ -662,7 +662,7 @@ class PlayerActivity : AppCompatActivity() {
                     binding.tvReconnectStatus.visibility = View.VISIBLE
                     exo.stop()
                     exo.clearMediaItems()
-                    exo.setMediaItem(MediaItem.fromUri(activeLiveUrl()))
+                    exo.setMediaItem((application as StreamXApp).buildMediaItem(activeLiveUrl()))
                     exo.prepare()
                     exo.playWhenReady = true
                     startLiveStallWatchdog(exo)
@@ -690,7 +690,7 @@ class PlayerActivity : AppCompatActivity() {
         ).show()
         exo.stop()
         exo.clearMediaItems()
-        exo.setMediaItem(MediaItem.fromUri(nextUrl))
+        exo.setMediaItem((application as StreamXApp).buildMediaItem(nextUrl))
         exo.prepare()
         exo.playWhenReady = true
         startLiveStallWatchdog(exo)
@@ -794,7 +794,7 @@ class PlayerActivity : AppCompatActivity() {
         player?.let { exo ->
             exo.stop()
             exo.clearMediaItems()
-            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.setMediaItem((application as StreamXApp).buildMediaItem(primaryUrl))
             exo.prepare()
             exo.playWhenReady = true
             startLiveStallWatchdog(exo)
@@ -825,7 +825,7 @@ class PlayerActivity : AppCompatActivity() {
         Toast.makeText(this, "Reproduzindo: $nextTitle", Toast.LENGTH_SHORT).show()
 
         player?.apply {
-            setMediaItem(MediaItem.fromUri(primaryUrl))
+            setMediaItem((application as StreamXApp).buildMediaItem(primaryUrl))
             prepare()
             playWhenReady = true
         }
@@ -911,7 +911,7 @@ class PlayerActivity : AppCompatActivity() {
                         updateProtocolButton()
                         exo.stop()
                         exo.clearMediaItems()
-                        exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                        exo.setMediaItem((application as StreamXApp).buildMediaItem(fallbackUrl))
                         exo.prepare()
                         exo.playWhenReady = true
                         startLiveStallWatchdog(exo)
@@ -924,7 +924,7 @@ class PlayerActivity : AppCompatActivity() {
                             delay(2000)
                             exo.stop()
                             exo.clearMediaItems()
-                            exo.setMediaItem(MediaItem.fromUri(activeLiveUrl()))
+                            exo.setMediaItem((application as StreamXApp).buildMediaItem(activeLiveUrl()))
                             exo.prepare()
                             exo.playWhenReady = true
                             startLiveStallWatchdog(exo)
@@ -958,7 +958,7 @@ class PlayerActivity : AppCompatActivity() {
                     }
                     exo.stop()
                     exo.clearMediaItems()
-                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.setMediaItem((application as StreamXApp).buildMediaItem(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
                     if (isLive) startLiveStallWatchdog(exo)
@@ -974,7 +974,7 @@ class PlayerActivity : AppCompatActivity() {
                         val retryUrl = activeLiveUrl()
                         exo.stop()
                         exo.clearMediaItems()
-                        exo.setMediaItem(MediaItem.fromUri(retryUrl))
+                        exo.setMediaItem((application as StreamXApp).buildMediaItem(retryUrl))
                         exo.prepare()
                         exo.playWhenReady = true
                         if (isLive) startLiveStallWatchdog(exo)
@@ -1008,7 +1008,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             exo.stop()
             exo.clearMediaItems()
-            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.setMediaItem((application as StreamXApp).buildMediaItem(primaryUrl))
             exo.prepare()
             if (isLive) startLiveStallWatchdog(exo)
 

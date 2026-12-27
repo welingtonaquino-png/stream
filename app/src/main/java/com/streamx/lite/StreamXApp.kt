@@ -10,8 +10,10 @@ import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -110,11 +112,19 @@ class StreamXApp : Application(), ImageLoaderFactory {
             "audio/vnd.dts.uhd",
             "audio/true-hd"
         )
+        val preferSwVideo = PrefsManager(this).isSoftwareVideoDecoder()
         val smartSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
-            if (mimeType.lowercase() in surroundMimes) {
+            val lower = mimeType.lowercase()
+            if (lower in surroundMimes) {
                 emptyList()
             } else {
-                MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                val all = MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+                if (preferSwVideo && lower.startsWith("video/")) {
+                    val sw = all.filter { it.softwareOnly || it.name.startsWith("c2.android.", true) || it.name.startsWith("OMX.google.", true) }
+                    if (sw.isNotEmpty()) sw + all.filterNot { it in sw } else all
+                } else {
+                    all
+                }
             }
         }
 
@@ -183,10 +193,21 @@ class StreamXApp : Application(), ImageLoaderFactory {
         exo.trackSelectionParameters = builder.build()
     }
 
+    fun buildMediaItem(url: String): MediaItem {
+        val builder = MediaItem.Builder().setUri(url)
+        if (url.endsWith(".m3u8", ignoreCase = true)) {
+            builder.setMimeType(MimeTypes.APPLICATION_M3U8)
+        }
+        return builder.build()
+    }
+
     @OptIn(UnstableApi::class)
     fun buildMediaSourceFactory(): DefaultMediaSourceFactory {
-        val dsFactory = OkHttpDataSource.Factory(streamOkHttpClient)
+        val dsFactory = DefaultHttpDataSource.Factory()
             .setUserAgent("VLC/3.0.20 LibVLC/3.0.20")
+            .setAllowCrossProtocolRedirects(true)
+            .setConnectTimeoutMs(15_000)
+            .setReadTimeoutMs(15_000)
         val extractorsFactory = DefaultExtractorsFactory()
             .setTsExtractorFlags(
                 DefaultTsPayloadReaderFactory.FLAG_ALLOW_NON_IDR_KEYFRAMES or
@@ -246,19 +267,19 @@ class StreamXApp : Application(), ImageLoaderFactory {
     fun buildLiveLoadControl(): DefaultLoadControl {
         return when (PrefsManager(this).getBufferProfile()) {
             1 -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(8_000, 20_000, 2_500, 4_000)
-                .setTargetBufferBytes(10 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBufferDurationsMs(8_000, 25_000, 2_500, 4_000)
+                .setTargetBufferBytes(DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
             2 -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(15_000, 35_000, 5_000, 7_500)
-                .setTargetBufferBytes(14 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBufferDurationsMs(15_000, 40_000, 5_000, 7_500)
+                .setTargetBufferBytes(DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
             else -> DefaultLoadControl.Builder()
-                .setBufferDurationsMs(5_000, 15_000, 1_500, 2_500)
-                .setTargetBufferBytes(10 * 1024 * 1024)
-                .setPrioritizeTimeOverSizeThresholds(false)
+                .setBufferDurationsMs(5_000, 20_000, 1_500, 2_500)
+                .setTargetBufferBytes(DefaultLoadControl.DEFAULT_TARGET_BUFFER_BYTES)
+                .setPrioritizeTimeOverSizeThresholds(true)
                 .build()
         }
     }

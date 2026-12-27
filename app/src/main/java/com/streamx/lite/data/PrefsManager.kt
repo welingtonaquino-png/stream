@@ -184,4 +184,10 @@ class PrefsManager(context: Context) {
     fun setPreferHlsLive(preferHls: Boolean) {
         prefs.edit().putBoolean("prefer_hls_live", preferHls).apply()
     }
+
+    // Video decoder mode: false = Hardware (HW), true = Software (SW fallback for interlaced Live TV)
+    fun isSoftwareVideoDecoder(): Boolean = prefs.getBoolean("sw_video_decoder", false)
+    fun setSoftwareVideoDecoder(enabled: Boolean) {
+        prefs.edit().putBoolean("sw_video_decoder", enabled).apply()
+    }
 }

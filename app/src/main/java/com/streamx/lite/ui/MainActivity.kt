@@ -607,6 +607,7 @@ class MainActivity : AppCompatActivity() {
         val subLabel = "Legendas: $subSizeName / $subColorName"
 
         val protoLabel = if (prefs.isPreferHlsLive()) "Protocolo Ao Vivo: HLS (.m3u8)" else "Protocolo Ao Vivo: MPEG-TS (.ts)"
+        val decLabel = if (prefs.isSoftwareVideoDecoder()) "Decodificador de Vídeo: Software (SW)" else "Decodificador de Vídeo: Hardware (HW)"
         val bufName = when (prefs.getBufferProfile()) { 1 -> "Normal (2.5s)"; 2 -> "Estável (5s)"; else -> "Rápido (1.5s)" }
         val bufLabel = "Perfil de Buffer: $bufName"
         val clockLabel = if (prefs.isPlayerClockEnabled()) "Relógio no player: ATIVADO" else "Relógio no player: DESATIVADO"
@@ -615,6 +616,7 @@ class MainActivity : AppCompatActivity() {
         val options = arrayOf(
             "Status da Conta / Validade da Lista",
             protoLabel,
+            decLabel,
             autoStartLabel,
             bootLabel,
             bufLabel,
@@ -644,16 +646,26 @@ class MainActivity : AppCompatActivity() {
                         ).show()
                     }
                     2 -> {
+                        val nextSw = !prefs.isSoftwareVideoDecoder()
+                        prefs.setSoftwareVideoDecoder(nextSw)
+                        app.releaseSharedPlayer()
+                        Toast.makeText(
+                            this,
+                            if (nextSw) "Decodificador Software (SW) ativado para canais ao vivo." else "Decodificador Hardware (HW) ativado.",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    3 -> {
                         val next = !prefs.isAutoStartTv()
                         prefs.setAutoStartTv(next)
                         Toast.makeText(this, if (next) "Abrirá direto no último canal." else "Início normal na grade.", Toast.LENGTH_SHORT).show()
                     }
-                    3 -> {
+                    4 -> {
                         val next = !prefs.isLaunchOnBoot()
                         prefs.setLaunchOnBoot(next)
                         Toast.makeText(this, if (next) "O app abrirá ao ligar a TV Box." else "Início no boot desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    4 -> {
+                    5 -> {
                         val nextBuf = (prefs.getBufferProfile() + 1) % 3
                         prefs.setBufferProfile(nextBuf)
                         app.releaseSharedPlayer()
@@ -664,7 +676,7 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    5 -> {
+                    6 -> {
                         val nextH = when (prefs.getMaxVideoHeight()) {
                             0 -> 1080
                             1080 -> 720
@@ -679,15 +691,15 @@ class MainActivity : AppCompatActivity() {
                         }
                         Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
                     }
-                    6 -> {
+                    7 -> {
                         val next = !prefs.isPlayerClockEnabled()
                         prefs.setPlayerClockEnabled(next)
                         Toast.makeText(this, if (next) "Relógio fixo no player ativado." else "Relógio fixo no player desativado.", Toast.LENGTH_SHORT).show()
                     }
-                    7 -> showSleepTimerDialog()
-                    8 -> showSubtitleStyleDialog()
-                    9 -> showServerProfilesDialog()
-                    10 -> {
+                    8 -> showSleepTimerDialog()
+                    9 -> showSubtitleStyleDialog()
+                    10 -> showServerProfilesDialog()
+                    11 -> {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val restored = db.unhideAllCategories()
                             withContext(Dispatchers.Main) {
@@ -696,8 +708,8 @@ class MainActivity : AppCompatActivity() {
                             }
                         }
                     }
-                    11 -> configureParentalPin()
-                    12 -> {
+                    12 -> configureParentalPin()
+                    13 -> {
                         lifecycleScope.launch {
                             val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                             if (prefs.getParentalPin().isBlank()) {
@@ -999,7 +1011,7 @@ class MainActivity : AppCompatActivity() {
                     app.sharedUsingHls = !preferHls
                     exo.stop()
                     exo.clearMediaItems()
-                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.setMediaItem(app.buildMediaItem(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
                 }
@@ -1010,7 +1022,7 @@ class MainActivity : AppCompatActivity() {
                     app.sharedUsingHls = !preferHls
                     exo.stop()
                     exo.clearMediaItems()
-                    exo.setMediaItem(MediaItem.fromUri(fallbackUrl))
+                    exo.setMediaItem(app.buildMediaItem(fallbackUrl))
                     exo.prepare()
                     exo.playWhenReady = true
                 }
@@ -1030,7 +1042,7 @@ class MainActivity : AppCompatActivity() {
             app.sharedUsingHls = preferHls
             exo.stop()
             exo.clearMediaItems()
-            exo.setMediaItem(MediaItem.fromUri(primaryUrl))
+            exo.setMediaItem(app.buildMediaItem(primaryUrl))
             exo.prepare()
         }
         exo.playWhenReady = true
