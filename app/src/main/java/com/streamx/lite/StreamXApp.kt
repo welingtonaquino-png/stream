@@ -10,8 +10,6 @@ import android.os.Handler
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
-import androidx.media3.common.audio.ChannelMixingAudioProcessor
-import androidx.media3.common.audio.ChannelMixingMatrix
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
@@ -88,80 +86,34 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
     @OptIn(UnstableApi::class)
     fun buildRenderersFactory(): DefaultRenderersFactory {
+        // Bypass broken/silent TV Box hardware decoders ONLY for surround codecs so FFmpeg decodes them to clean PCM,
+        // while keeping native Android MediaCodecAudioRenderer for AAC/MP3 Live TV & movies (zero AUDIO_TRACK_INIT_FAILED).
+        val surroundMimes = setOf(
+            "audio/ac3",
+            "audio/eac3",
+            "audio/eac3-joc",
+            "audio/vnd.dts",
+            "audio/vnd.dts.hd",
+            "audio/vnd.dts.uhd",
+            "audio/true-hd"
+        )
+        val smartSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->
+            if (mimeType.lowercase() in surroundMimes) {
+                emptyList()
+            } else {
+                MediaCodecSelector.DEFAULT.getDecoderInfos(mimeType, requiresSecureDecoder, requiresTunnelingDecoder)
+            }
+        }
+
         return object : DefaultRenderersFactory(this) {
             override fun buildAudioSink(
                 context: Context,
                 enableFloatOutput: Boolean,
                 enableAudioTrackPlaybackParams: Boolean
             ): AudioSink {
-                // Explicit ITU-R BS.775 stereo downmix matrices (avoids UnsupportedOperationException in Media3 ChannelMixingMatrix.create)
-                val processors = try {
-                    val mixer = ChannelMixingAudioProcessor().apply {
-                        // 1ch (Mono) & 2ch (Stereo) identity matrices (zero-overhead passthrough; required so onConfigure never throws UnhandledAudioFormatException)
-                        putChannelMixingMatrix(ChannelMixingMatrix(1, 1, floatArrayOf(1.0f)))
-                        putChannelMixingMatrix(ChannelMixingMatrix(2, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f
-                        )))
-                        // 3ch (L, R, C) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(3, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.707f
-                        )))
-                        // 4ch (L, R, Ls, Rs) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(4, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.0f,
-                            0.0f, 0.707f
-                        )))
-                        // 5ch (L, R, C, Ls, Rs) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(5, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.707f,
-                            0.707f, 0.0f,
-                            0.0f, 0.707f
-                        )))
-                        // 6ch / 5.1 (L, R, C, LFE, Ls, Rs) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(6, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.707f,
-                            0.0f, 0.0f,
-                            0.707f, 0.0f,
-                            0.0f, 0.707f
-                        )))
-                        // 7ch / 6.1 (L, R, C, LFE, Ls, Rs, Cs) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(7, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.707f,
-                            0.0f, 0.0f,
-                            0.707f, 0.0f,
-                            0.0f, 0.707f,
-                            0.5f, 0.5f
-                        )))
-                        // 8ch / 7.1 (L, R, C, LFE, Ls, Rs, Lb, Rb) -> 2.0
-                        putChannelMixingMatrix(ChannelMixingMatrix(8, 2, floatArrayOf(
-                            1.0f, 0.0f,
-                            0.0f, 1.0f,
-                            0.707f, 0.707f,
-                            0.0f, 0.0f,
-                            0.707f, 0.0f,
-                            0.0f, 0.707f,
-                            0.5f, 0.0f,
-                            0.0f, 0.5f
-                        )))
-                    }
-                    arrayOf<androidx.media3.common.audio.AudioProcessor>(mixer)
-                } catch (_: Throwable) {
-                    emptyArray()
-                }
+                // Force PCM-only AudioCapabilities (disables broken HDMI AC3/EAC3 passthrough) without custom AudioProcessors
                 return DefaultAudioSink.Builder(context)
                     .setAudioCapabilities(AudioCapabilities.DEFAULT_AUDIO_CAPABILITIES)
-                    .setAudioProcessors(processors)
                     .setEnableFloatOutput(false)
                     .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
                     .build()
@@ -177,13 +129,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
                 eventListener: AudioRendererEventListener,
                 out: ArrayList<Renderer>
             ) {
-                // Explicitly register FFmpeg audio renderer FIRST (AC-3, E-AC-3, DTS, TrueHD, Opus, FLAC, MP2, AAC)
-                // Video still uses hardware MediaCodec for full smoothness
-                try {
-                    out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
-                } catch (_: Throwable) {
-                    // Fallback gracefully if native FFmpeg library fails to load on exotic ABI
-                }
+                // 1) Native MediaCodecAudioRenderer FIRST for AAC/MP3 Live TV & VOD
                 super.buildAudioRenderers(
                     context,
                     EXTENSION_RENDERER_MODE_OFF,
@@ -194,8 +140,15 @@ class StreamXApp : Application(), ImageLoaderFactory {
                     eventListener,
                     out
                 )
+                // 2) FFmpeg software audio renderer SECOND for AC-3, E-AC-3, DTS, TrueHD, MP2, FLAC, Opus, Vorbis
+                try {
+                    out.add(FfmpegAudioRenderer(eventHandler, eventListener, audioSink))
+                } catch (_: Throwable) {
+                }
             }
-        }.setEnableDecoderFallback(true)
+        }
+            .setMediaCodecSelector(smartSelector)
+            .setEnableDecoderFallback(true)
     }
 
     fun buildAudioAttributes(): AudioAttributes {
