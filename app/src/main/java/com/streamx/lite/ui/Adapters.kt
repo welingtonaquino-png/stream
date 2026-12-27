@@ -110,6 +110,7 @@ class QuickChannelAdapter(
         if (item.iconUrl.isNotBlank()) {
             holder.binding.ivQuickLogo.load(item.iconUrl) {
                 size(64, 64)
+                crossfade(false)
                 placeholder(quickMonogram)
                 error(quickMonogram)
             }
@@ -126,6 +127,8 @@ class QuickChannelAdapter(
             holder.binding.progressQuickEpg.visibility = View.GONE
 
             val job = scope.launch {
+                delay(260L)
+                if (holder.bindingAdapterPosition != position) return@launch
                 val epg = repo.getShortEpgNowNext(creds, item.streamId)
                 if (holder.bindingAdapterPosition == position) {
                     bindEpg(holder.binding, epg)
@@ -133,6 +136,7 @@ class QuickChannelAdapter(
             }
             holder.epgJob = job
             activeJobs.add(job)
+            job.invokeOnCompletion { activeJobs.remove(job) }
         }
 
         holder.binding.root.setOnClickListener {

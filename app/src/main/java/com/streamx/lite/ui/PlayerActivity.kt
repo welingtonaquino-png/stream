@@ -205,7 +205,32 @@ class PlayerActivity : AppCompatActivity() {
             }
         })
 
-        binding.rvQuickChannels.layoutManager = LinearLayoutManager(this)
+        binding.rvQuickChannels.layoutManager = object : LinearLayoutManager(this) {
+            override fun onInterceptFocusSearch(focused: View, direction: Int): View? {
+                val itemView = findContainingItemView(focused) ?: return super.onInterceptFocusSearch(focused, direction)
+                val pos = getPosition(itemView)
+                if (pos == androidx.recyclerview.widget.RecyclerView.NO_POSITION) {
+                    return super.onInterceptFocusSearch(focused, direction)
+                }
+                if (direction == View.FOCUS_DOWN) {
+                    if (pos >= itemCount - 1) return focused
+                    val next = findViewByPosition(pos + 1)
+                    if (next != null) return next
+                    scrollToPosition(pos + 1)
+                    return focused
+                } else if (direction == View.FOCUS_UP) {
+                    if (pos <= 0) return focused
+                    val prev = findViewByPosition(pos - 1)
+                    if (prev != null) return prev
+                    scrollToPosition(pos - 1)
+                    return focused
+                }
+                return super.onInterceptFocusSearch(focused, direction)
+            }
+        }
+        binding.rvQuickChannels.setHasFixedSize(true)
+        binding.rvQuickChannels.setItemViewCacheSize(24)
+        binding.rvQuickChannels.itemAnimator = null
 
         startPlayerClockIfEnabled()
         setupTouchGestures()
@@ -1056,7 +1081,21 @@ class PlayerActivity : AppCompatActivity() {
         val reusedFromMini = handoff != null
         val vlc = handoff?.libVlc ?: app.createLibVlc(applicationContext, isLive)
         val mp = handoff?.mediaPlayer ?: VlcMediaPlayer(vlc)
-        mp.attachViews(binding.vlcVideoLayout, null, true, false)
+        if (reusedFromMini) {
+            binding.vlcVideoLayout.post {
+                if (vlcPlayer === mp && !isFinishing && !isDestroyed) {
+                    try {
+                        mp.detachViews()
+                    } catch (_: Throwable) {
+                    }
+                    mp.attachViews(binding.vlcVideoLayout, null, true, false)
+                    mp.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+                    mp.updateVideoSurfaces()
+                }
+            }
+        } else {
+            mp.attachViews(binding.vlcVideoLayout, null, true, false)
+        }
 
         mp.setEventListener { event ->
             when (event.type) {

@@ -1496,16 +1496,16 @@ class MainActivity : AppCompatActivity() {
     private fun openFullPlayer(item: StreamItem) {
         val mp = miniPlayer
         val vlc = miniLibVlc
-        if (item.type == StreamType.LIVE && previewChannel?.streamId == item.streamId && mp != null && vlc != null) {
+        val doingHandoff = item.type == StreamType.LIVE && previewChannel?.streamId == item.streamId && mp != null && vlc != null
+        if (doingHandoff) {
             try {
-                mp.setEventListener(null)
-                mp.detachViews()
+                mp!!.setEventListener(null)
             } catch (_: Throwable) {
             }
             miniPlayer = null
             miniLibVlc = null
             binding.tvMiniHint.visibility = View.VISIBLE
-            (application as StreamXApp).stashLiveHandoff(vlc, mp, item.streamId)
+            (application as StreamXApp).stashLiveHandoff(vlc!!, mp!!, item.streamId)
         } else {
             releaseMiniPlayer()
         }
@@ -1526,5 +1526,9 @@ class MainActivity : AppCompatActivity() {
             putExtra("category_name", selectedCategoryName)
         }
         startActivity(i)
+        if (doingHandoff) {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
     }
 }
