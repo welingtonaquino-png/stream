@@ -46,7 +46,7 @@ object OnlineSubtitleSearcher {
         if (cleaned.length < 2) return cleaned to emptyList()
 
         val imdbId = lookupImdbId(client, cleaned, isSeries)
-            ?: if (isSeries) lookupImdbId(client, cleaned, false) else lookupImdbId(client, cleaned, true)
+            ?: lookupImdbId(client, cleaned, !isSeries)
             ?: return cleaned to emptyList()
 
         val results = ArrayList<OnlineSubtitleItem>()
