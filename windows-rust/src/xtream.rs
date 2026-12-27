@@ -5,7 +5,6 @@ use crate::models::{
 use base64::Engine;
 use chrono::{Local, TimeZone};
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT};
 use serde_json::Value;
 use std::collections::HashMap;
 use std::process::Command;
@@ -14,14 +13,13 @@ use std::time::Duration;
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
 
+/// Mirrors Android OkHttp 4.12.0 headers exactly:
+/// Host + Connection: keep-alive + Accept-Encoding: gzip + User-Agent: okhttp/4.12.0
+/// (No extra Accept header, HTTP/1.1, follows redirects).
 pub fn build_client_opts(ua: &str, disable_proxy: bool) -> Client {
-    let mut headers = HeaderMap::new();
-    headers.insert(ACCEPT, HeaderValue::from_static("*/*"));
-
     let mut b = Client::builder()
         .timeout(Duration::from_secs(25))
         .user_agent(ua)
-        .default_headers(headers)
         .http1_only()
         .danger_accept_invalid_certs(true)
         .redirect(reqwest::redirect::Policy::limited(10));
@@ -37,7 +35,6 @@ pub fn build_client() -> Client {
     build_client_opts("okhttp/4.12.0", false)
 }
 
-/// Uses Windows built-in curl.exe (Schannel TLS + native Windows proxy/certs) as a zero-dependency fallback.
 fn curl_get(url: &str, ua: &str) -> Result<(u16, String), String> {
     let mut cmd = Command::new("curl.exe");
     cmd.args([
@@ -45,8 +42,11 @@ fn curl_get(url: &str, ua: &str) -> Result<(u16, String), String> {
         "-L",
         "-k",
         "--compressed",
+        "--http1.1",
         "--max-time",
-        "25",
+        "20",
+        "-H",
+        "Accept:",
         "-A",
         ua,
         "-w",
@@ -78,22 +78,19 @@ fn curl_get(url: &str, ua: &str) -> Result<(u16, String), String> {
     })
 }
 
-/// Smart HTTP GET: tries reqwest first, then reqwest (no_proxy), then Windows native curl.exe.
+/// Exact Android-compatible GET: reqwest (OkHttp headers) -> reqwest no_proxy -> Windows curl.exe.
 fn smart_get(client: &Client, url: &str) -> Result<(u16, String), String> {
-    // 1. Primary reqwest
+    let mut last_res: Option<(u16, String)> = None;
+
     if let Ok(resp) = client.get(url).send() {
         let code = resp.status().as_u16();
         let body = resp.text().unwrap_or_default();
         if (200..300).contains(&code) {
             return Ok((code, body));
         }
-        // On 400/403/405/406/407, fall through to no_proxy & native curl.exe
-        if code != 400 && code != 403 && code != 405 && code != 406 && code != 407 {
-            return Ok((code, body));
-        }
+        last_res = Some((code, body));
     }
 
-    // 2. Retry without Windows system proxy
     let np = build_client_opts("okhttp/4.12.0", true);
     if let Ok(resp) = np.get(url).send() {
         let code = resp.status().as_u16();
@@ -101,24 +98,32 @@ fn smart_get(client: &Client, url: &str) -> Result<(u16, String), String> {
         if (200..300).contains(&code) {
             return Ok((code, body));
         }
+        if last_res.is_none() {
+            last_res = Some((code, body));
+        }
     }
 
-    // 3. Fallback to Windows built-in curl.exe (Schannel TLS + native corporate proxy/CA)
-    curl_get(url, "okhttp/4.12.0")
+    if let Ok((code, body)) = curl_get(url, "okhttp/4.12.0") {
+        if (200..300).contains(&code) {
+            return Ok((code, body));
+        }
+        return Ok((code, body));
+    }
+
+    if let Some(res) = last_res {
+        return Ok(res);
+    }
+    Err("Não foi possível conectar ao servidor.".to_string())
 }
 
-fn api_url_encoded(creds: &Credentials, action: Option<&str>, extra: Option<&str>, encode_creds: bool) -> String {
-    let u = if encode_creds {
-        urlencoding::encode(creds.username.trim()).into_owned()
-    } else {
-        creds.username.trim().to_string()
-    };
-    let p = if encode_creds {
-        urlencoding::encode(creds.password.trim()).into_owned()
-    } else {
-        creds.password.trim().to_string()
-    };
-    let mut url = format!("{}/player_api.php?username={u}&password={p}", creds.clean_server());
+/// Exact Android Credentials.apiUrl(): "$cleanServer/player_api.php?username=$username&password=$password"
+fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> String {
+    let mut url = format!(
+        "{}/player_api.php?username={}&password={}",
+        creds.clean_server(),
+        creds.username.trim(),
+        creds.password.trim()
+    );
     if let Some(act) = action {
         url.push_str("&action=");
         url.push_str(act);
@@ -130,10 +135,6 @@ fn api_url_encoded(creds: &Credentials, action: Option<&str>, extra: Option<&str
     url
 }
 
-fn api_url(creds: &Credentials, action: Option<&str>, extra: Option<&str>) -> String {
-    api_url_encoded(creds, action, extra, true)
-}
-
 fn val_str(v: &Value, key: &str) -> String {
     match v.get(key) {
         Some(Value::String(s)) => s.clone(),
@@ -142,17 +143,29 @@ fn val_str(v: &Value, key: &str) -> String {
     }
 }
 
-fn parse_xtream_auth_body(body: &str) -> Result<AccountStatus, String> {
+fn parse_auth_flag(user_info: &Value) -> i64 {
+    match user_info.get("auth") {
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0),
+        Some(Value::String(s)) => s.trim().parse::<i64>().unwrap_or(0),
+        Some(Value::Bool(b)) => if *b { 1 } else { 0 },
+        _ => 0,
+    }
+}
+
+fn parse_xtream_auth_body(raw_body: &str) -> Result<AccountStatus, String> {
+    let body = raw_body.trim_start_matches('\u{feff}').trim();
     let root: Value = serde_json::from_str(body)
-        .map_err(|e| format!("Resposta inválida do servidor: {e}"))?;
+        .map_err(|e| {
+            let preview: String = body.chars().take(100).collect();
+            format!("JSON inválido ({e}): {preview}")
+        })?;
 
     let user_info = root
         .get("user_info")
-        .ok_or_else(|| "Credenciais inválidas (user_info ausente)".to_string())?;
+        .ok_or_else(|| "Resposta inválida do servidor Xtream (sem user_info)".to_string())?;
 
-    let auth = user_info.get("auth").and_then(|v| v.as_i64()).unwrap_or(0);
-    if auth != 1 {
-        return Err("Usuário ou senha recusados pelo servidor Xtream.".to_string());
+    if parse_auth_flag(user_info) != 1 {
+        return Err("Usuário ou senha inválidos.".to_string());
     }
 
     let status = val_str(user_info, "status");
@@ -201,73 +214,21 @@ pub fn authenticate(client: &Client, creds: &Credentials) -> Result<(Credentials
         ));
     }
 
-    let mut cred_candidates: Vec<Credentials> = vec![creds.clone()];
-    let clean = creds.clean_server();
-    if let Some(rest) = clean.strip_prefix("http://") {
-        if !rest.contains(':') {
-            let mut https_c = creds.clone();
-            https_c.server = format!("https://{rest}");
-            cred_candidates.push(https_c);
-        }
+    let url = api_url(creds, None, None);
+    let (code, body) = smart_get(client, &url)?;
+
+    if (200..300).contains(&code) {
+        let st = parse_xtream_auth_body(&body)?;
+        return Ok((creds.clone(), st));
     }
 
-    let uas = [
-        "okhttp/4.12.0",
-        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
-        "IPTVSmartersPlayer",
-    ];
-
-    let mut last_err = String::from("Falha desconhecida no login.");
-
-    // Strategy 1: Standard player_api.php via smart_get (reqwest + no_proxy + curl.exe)
-    for cand in &cred_candidates {
-        let url = api_url_encoded(cand, None, None, true);
-        match smart_get(client, &url) {
-            Ok((code, body)) if (200..300).contains(&code) => {
-                if let Ok(st) = parse_xtream_auth_body(&body) {
-                    return Ok((cand.clone(), st));
-                }
-            }
-            Ok((code, body)) => {
-                let snippet: String = body.trim().chars().take(90).collect();
-                last_err = if snippet.is_empty() {
-                    format!("Servidor retornou HTTP {code}")
-                } else {
-                    format!("Servidor retornou HTTP {code} ({snippet})")
-                };
-            }
-            Err(e) => {
-                last_err = e;
-            }
-        }
-    }
-
-    // Strategy 2: Windows native curl.exe with alternate User-Agents & raw/encoded credentials
-    for cand in &cred_candidates {
-        for ua in uas {
-            for enc in [true, false] {
-                let url = api_url_encoded(cand, None, None, enc);
-                if let Ok((code, body)) = curl_get(&url, ua) {
-                    if (200..300).contains(&code) {
-                        if let Ok(st) = parse_xtream_auth_body(&body) {
-                            return Ok((cand.clone(), st));
-                        }
-                    } else {
-                        let snippet: String = body.trim().chars().take(90).collect();
-                        last_err = format!("HTTP {code} ({snippet})");
-                    }
-                }
-            }
-        }
-    }
-
-    // Strategy 3: Some panels reject bare player_api.php with 400, but accept action=get_live_categories!
-    for cand in &cred_candidates {
-        let url = api_url_encoded(cand, Some("get_live_categories"), None, true);
-        if let Ok((code, body)) = smart_get(client, &url) {
-            if (200..300).contains(&code) && body.trim_start().starts_with('[') {
+    // If bare player_api.php returned 400/403, try action=get_live_categories directly before failing
+    if code == 400 || code == 403 {
+        let cat_url = api_url(creds, Some("get_live_categories"), None);
+        if let Ok((c2, b2)) = smart_get(client, &cat_url) {
+            if (200..300).contains(&c2) && b2.trim_start_matches('\u{feff}').trim_start().starts_with('[') {
                 return Ok((
-                    cand.clone(),
+                    creds.clone(),
                     AccountStatus {
                         status: "Ativo".to_string(),
                         exp_label: "Conectado".to_string(),
@@ -279,7 +240,12 @@ pub fn authenticate(client: &Client, creds: &Credentials) -> Result<(Credentials
         }
     }
 
-    Err(format!("{last_err}"))
+    let snippet: String = body.trim().chars().take(110).collect();
+    if snippet.is_empty() {
+        Err(format!("Erro HTTP {code}"))
+    } else {
+        Err(format!("Erro HTTP {code} ({snippet})"))
+    }
 }
 
 pub fn pull_from_android_qr(client: &Client, raw_url: &str) -> Result<(Credentials, Vec<String>), String> {
@@ -299,7 +265,7 @@ pub fn pull_from_android_qr(client: &Client, raw_url: &str) -> Result<(Credentia
     if !(200..300).contains(&code) {
         return Err(format!("Celular/TV retornou HTTP {code}"));
     }
-    let obj: Value = serde_json::from_str(&body)
+    let obj: Value = serde_json::from_str(body.trim_start_matches('\u{feff}').trim())
         .map_err(|e| format!("Resposta inválida do pareamento: {e}"))?;
 
     let s = |k: &str| obj.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
@@ -346,7 +312,7 @@ fn fetch_json_value(client: &Client, url: &str) -> Option<Value> {
     if !(200..300).contains(&code) {
         return None;
     }
-    serde_json::from_str(&body).ok()
+    serde_json::from_str(body.trim_start_matches('\u{feff}').trim()).ok()
 }
 
 fn fetch_categories(client: &Client, creds: &Credentials, action: &str) -> Vec<Category> {
@@ -680,7 +646,7 @@ pub fn check_windows_update(client: &Client, repo: &str, current_ver: &str) -> R
     if !(200..300).contains(&code) {
         return Err(format!("GitHub retornou HTTP {code}"));
     }
-    let arr: Vec<Value> = serde_json::from_str(&body)
+    let arr: Vec<Value> = serde_json::from_str(body.trim_start_matches('\u{feff}').trim())
         .map_err(|e| format!("Erro lendo releases: {e}"))?;
 
     for rel in arr {

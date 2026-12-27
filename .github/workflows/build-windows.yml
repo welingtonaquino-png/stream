@@ -6,9 +6,9 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão Windows (ex: 5.2.2)"
+        description: "Versão Windows (ex: 5.2.3)"
         required: false
-        default: "5.2.2"
+        default: "5.2.3"
 
 permissions:
   contents: write
