@@ -96,7 +96,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
         // Clean stock Media3 DefaultRenderersFactory (zero custom AudioSink/AudioCapabilities overrides)
         // with EXTENSION_RENDERER_MODE_ON so FFmpeg automatically handles AC-3/EAC3/DTS/MP2 without breaking Live TV.
         val factory = DefaultRenderersFactory(this)
-            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
+            .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_OFF)
             .setEnableDecoderFallback(true)
         if (PrefsManager(this).isSoftwareVideoDecoder()) {
             val swSelector = MediaCodecSelector { mimeType, requiresSecureDecoder, requiresTunnelingDecoder ->

@@ -75,6 +75,7 @@ class PlayerActivity : AppCompatActivity() {
     private var reconnectAttempts = 0
     private var reconnectJob: Job? = null
     private var stallWatchdogJob: Job? = null
+    private var lastErrorTag: String = ""
     private val numberBuffer = StringBuilder()
     private var numberInputJob: Job? = null
     private var playerClockJob: Job? = null
@@ -898,8 +899,8 @@ class PlayerActivity : AppCompatActivity() {
                 if (playbackState == Player.STATE_READY) {
                     cancelLiveStallWatchdog()
                     reconnectAttempts = 0
+                    lastErrorTag = ""
                     binding.tvReconnectStatus.visibility = View.GONE
-                    updateTechBadge()
                 } else if (playbackState == Player.STATE_BUFFERING && isLive) {
                     startLiveStallWatchdog(exo)
                 } else if (playbackState == Player.STATE_ENDED && isLive) {
@@ -938,6 +939,11 @@ class PlayerActivity : AppCompatActivity() {
                         playNextEpisode()
                     }
                 }
+                updateTechBadge()
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                updateTechBadge()
             }
 
             override fun onTracksChanged(tracks: Tracks) {
@@ -950,6 +956,8 @@ class PlayerActivity : AppCompatActivity() {
 
             override fun onPlayerError(error: PlaybackException) {
                 cancelLiveStallWatchdog()
+                lastErrorTag = error.errorCodeName
+                updateTechBadge()
                 if (!triedFallback && fallbackUrl.isNotBlank()) {
                     triedFallback = true
                     if (isLive) {
@@ -1079,13 +1087,18 @@ class PlayerActivity : AppCompatActivity() {
             val audioTag = listOf(codec, ch).filter { it.isNotBlank() }.joinToString(" ")
             if (audioTag.isNotBlank()) parts.add(audioTag)
         }
+        if (streamType == StreamType.LIVE) {
+            parts.add(if (isCurrentlyUsingHls()) "HLS" else "TS")
+        }
         val stateTag = when (exo.playbackState) {
             Player.STATE_BUFFERING -> "BUF"
+            Player.STATE_READY -> if (exo.isPlaying) "PLAY" else "PAUSE"
             Player.STATE_ENDED -> "END"
             Player.STATE_IDLE -> "IDLE"
             else -> ""
         }
         if (stateTag.isNotEmpty()) parts.add(stateTag)
+        if (lastErrorTag.isNotEmpty()) parts.add("ERR:$lastErrorTag")
         if (exo.playbackSuppressionReason != Player.PLAYBACK_SUPPRESSION_REASON_NONE) {
             parts.add("SUP:${exo.playbackSuppressionReason}")
         }

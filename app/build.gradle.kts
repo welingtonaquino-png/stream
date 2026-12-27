@@ -4,8 +4,8 @@ plugins {
 }
 
 val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "3.7.0"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 370
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "3.8.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 380
 
 android {
     namespace = "com.streamx.lite"
@@ -89,13 +89,11 @@ dependencies {
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
-    // Media3 (ExoPlayer)
-    implementation("androidx.media3:media3-exoplayer:1.5.0")
-    implementation("androidx.media3:media3-exoplayer-hls:1.5.0")
-    implementation("androidx.media3:media3-ui:1.5.0")
-    implementation("androidx.media3:media3-datasource-okhttp:1.5.0")
-    // FFmpeg Software Audio Decoder (AC-3, E-AC-3, DTS, TrueHD, FLAC, Opus, Vorbis, MP2)
-    implementation("org.jellyfin.media3:media3-ffmpeg-decoder:1.5.0+1")
+    // Media3 (ExoPlayer) 1.4.1 — exact stable engine from v2.6
+    implementation("androidx.media3:media3-exoplayer:1.4.1")
+    implementation("androidx.media3:media3-exoplayer-hls:1.4.1")
+    implementation("androidx.media3:media3-ui:1.4.1")
+    implementation("androidx.media3:media3-datasource-okhttp:1.4.1")
 
     // Networking & Streaming JSON
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
