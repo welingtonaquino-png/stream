@@ -826,4 +826,101 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
         return list
     }
+
+    /**
+     * Accent-insensitive, multi-token smart search across LIVE / VOD / SERIES.
+     * Example: "amazonica" matches "Amazônica", "velozes 9" matches "Velozes e Furiosos 9".
+     */
+    fun searchSmart(
+        query: String,
+        typeFilter: String?,
+        hideBlocked: Boolean,
+        limit: Int = 60
+    ): List<StreamItem> {
+        val normQuery = normalizeForSearch(query)
+        val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+
+        val db = readableDatabase
+        val args = ArrayList<String>()
+        val where = StringBuilder("WHERE 1=1 ")
+        if (!typeFilter.isNullOrBlank()) {
+            where.append("AND s.type = ? ")
+            args.add(typeFilter)
+        }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
+
+        val sql = """
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            $where
+        """.trimIndent()
+
+        val scored = ArrayList<Pair<Int, StreamItem>>(limit * 2)
+        val firstToken = tokens[0]
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext()) {
+                val rawName = c.getString(1) ?: continue
+                val normName = normalizeForSearch(rawName)
+                var allMatch = true
+                for (t in tokens) {
+                    if (!normName.contains(t)) {
+                        allMatch = false
+                        break
+                    }
+                }
+                if (!allMatch) continue
+
+                val score = when {
+                    normName == normQuery -> 0
+                    normName.startsWith(normQuery) -> 1
+                    normName.startsWith(firstToken) -> 2
+                    normName.contains(" $firstToken") -> 3
+                    else -> 4
+                }
+                val item = StreamItem(
+                    streamId = c.getString(0),
+                    name = rawName,
+                    type = c.getString(2),
+                    categoryId = c.getString(3),
+                    iconUrl = c.getString(4) ?: "",
+                    containerExtension = c.getString(5) ?: "",
+                    isFavorite = c.getInt(6) == 1
+                )
+                scored.add(score to item)
+                if (scored.size >= limit * 6 && score >= 3) {
+                    // Enough candidates collected; still allow exact/prefix hits
+                }
+            }
+        }
+        return scored
+            .sortedWith(compareBy<Pair<Int, StreamItem>> { it.first }.thenBy { it.second.name.lowercase() })
+            .take(limit)
+            .map { it.second }
+    }
+
+    private fun normalizeForSearch(input: String): String {
+        if (input.isBlank()) return ""
+        val nfd = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
+        val sb = StringBuilder(nfd.length)
+        var lastSpace = true
+        for (ch in nfd) {
+            val type = Character.getType(ch)
+            if (type == Character.NON_SPACING_MARK.toInt()) continue
+            val low = ch.lowercaseChar()
+            if (low.isLetterOrDigit()) {
+                sb.append(low)
+                lastSpace = false
+            } else if (!lastSpace) {
+                sb.append(' ')
+                lastSpace = true
+            }
+        }
+        return sb.toString().trim()
+    }
 }

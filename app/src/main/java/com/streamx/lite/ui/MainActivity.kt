@@ -773,7 +773,40 @@ class MainActivity : AppCompatActivity() {
         updateTabUi()
     }
 
+    private fun openTvSearchOverlay(initialScope: String? = null) {
+        hideSoftKeyboard()
+        TvSearchDialog(
+            activity = this,
+            db = db,
+            prefs = prefs,
+            hideBlocked = shouldHideBlocked(),
+            initialQuery = binding.etSearch.text?.toString().orEmpty(),
+            initialTypeFilter = initialScope
+        ) { picked ->
+            when (picked.type) {
+                StreamType.LIVE -> openLiveChannelFullscreen(picked)
+                StreamType.VOD -> showVodDetailsDialog(picked)
+                else -> openVodOrSeries(picked)
+            }
+        }.show()
+    }
+
     private fun setupSearch() {
+        if (!DeviceUtils.isCompactMobile(this)) {
+            binding.etSearch.showSoftInputOnFocus = false
+            binding.etSearch.setOnClickListener {
+                openTvSearchOverlay(if (globalSearchMode) null else currentType)
+            }
+            binding.etSearch.setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN &&
+                    (keyCode == KeyEvent.KEYCODE_DPAD_CENTER || keyCode == KeyEvent.KEYCODE_ENTER)
+                ) {
+                    openTvSearchOverlay(if (globalSearchMode) null else currentType)
+                    return@setOnKeyListener true
+                }
+                false
+            }
+        }
         binding.etSearch.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
@@ -917,6 +950,10 @@ class MainActivity : AppCompatActivity() {
                 .show()
         }
         binding.btnGlobalSearch.setOnClickListener {
+            if (!DeviceUtils.isCompactMobile(this)) {
+                openTvSearchOverlay(initialScope = null)
+                return@setOnClickListener
+            }
             globalSearchMode = !globalSearchMode
             binding.btnGlobalSearch.isSelected = globalSearchMode
             binding.etSearch.hint = if (globalSearchMode) "Buscar em TUDO (TV, Filmes, Séries)..." else getString(R.string.search_hint)

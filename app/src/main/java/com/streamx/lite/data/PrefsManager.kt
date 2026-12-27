@@ -255,4 +255,23 @@ class PrefsManager(context: Context) {
         }
         return map
     }
+
+    // Recent searches history for the Netflix-style TV Search keyboard (up to 8 entries)
+    fun getRecentSearches(): List<String> {
+        val raw = prefs.getString("recent_searches_v1", "").orEmpty()
+        if (raw.isBlank()) return emptyList()
+        return raw.split("\u001F").map { it.trim() }.filter { it.isNotEmpty() }.take(8)
+    }
+
+    fun addRecentSearch(query: String) {
+        val q = query.trim()
+        if (q.length < 2) return
+        val cur = getRecentSearches().filterNot { it.equals(q, ignoreCase = true) }
+        val next = (listOf(q) + cur).take(8)
+        prefs.edit().putString("recent_searches_v1", next.joinToString("\u001F")).apply()
+    }
+
+    fun clearRecentSearches() {
+        prefs.edit().remove("recent_searches_v1").apply()
+    }
 }
