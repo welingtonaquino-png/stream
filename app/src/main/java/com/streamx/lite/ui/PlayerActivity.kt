@@ -276,9 +276,7 @@ class PlayerActivity : AppCompatActivity() {
             val c = prefs.getCredentials() ?: return@setOnClickListener
             val item = StreamItem(currentStreamId, binding.tvPlayerTitle.text.toString(), StreamType.LIVE, categoryId, "", "ts")
             val ok = (application as StreamXApp).scheduleProgramReminder(item, prog, c)
-            AppToast.show(this@PlayerActivity, if (ok) "⏰ Lembrete agendado: ${prog.title} (${prog.startLabel})" else "Este programa já começou.",
-                Toast.LENGTH_LONG
-            ).show()
+            AppToast.show(this@PlayerActivity, if (ok) "⏰ Lembrete agendado: ${prog.title} (${prog.startLabel})" else "Este programa já começou.", longDuration = true)
         }
 
         // VOD bottom + Netflix center controls
@@ -2060,7 +2058,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             startActivity(Intent.createChooser(intent, "Abrir com player externo"))
         } catch (_: Exception) {
-            Toast.makeText(this, "Nenhum player externo encontrado.", longDuration = false)
+            AppToast.show(this, "Nenhum player externo encontrado.", longDuration = false)
         }
     }
 

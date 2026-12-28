@@ -1159,7 +1159,7 @@ class MainActivity : AppCompatActivity() {
                         val app = application as StreamXApp
                         val ok = app.scheduleProgramReminder(ch, prog, creds)
                         val msg = if (ok) "🔔 Lembrete agendado para ${prog.startLabel}: ${prog.title}" else "Programa já começou."
-                        AppToast.show(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, msg, longDuration = true)
                     } else {
                         AppToast.show(this@MainActivity, "Este programa já começou ou terminou.", longDuration = false)
                     }
@@ -2694,7 +2694,7 @@ class MainActivity : AppCompatActivity() {
         val mp = miniPlayer
         val tracks = try { mp?.audioTracks } catch (_: Throwable) { null }
         if (tracks.isNullOrEmpty()) {
-            Toast.makeText(this, "Nenhuma faixa de áudio adicional disponível", longDuration = false)
+            AppToast.show(this, "Nenhuma faixa de áudio adicional disponível", longDuration = false)
             if (isInstantFullscreen) hideFsOsd()
             return
         }
