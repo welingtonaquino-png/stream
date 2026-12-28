@@ -426,14 +426,44 @@ class XtreamRepository(
                     if (!resp.isSuccessful) return@withContext null
                     val body = resp.body?.string().orEmpty()
                     val root = JsonParser.parseString(body).asJsonObject
-                    val info = root.getAsJsonObject("info") ?: return@withContext null
+                    val info = if (root.has("info") && root.get("info").isJsonObject) root.getAsJsonObject("info") else null
+                    val movieData = if (root.has("movie_data") && root.get("movie_data").isJsonObject) root.getAsJsonObject("movie_data") else null
+                    if (info == null && movieData == null) return@withContext null
+
+                    fun JsonObject?.str(key: String): String =
+                        this?.get(key)?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+
+                    val backdropUrl = try {
+                        val bp = info?.get("backdrop_path")
+                        when {
+                            bp != null && bp.isJsonArray && bp.asJsonArray.size() > 0 ->
+                                bp.asJsonArray[0]?.takeIf { !it.isJsonNull && it.isJsonPrimitive }?.asString?.trim().orEmpty()
+                            bp != null && bp.isJsonPrimitive -> bp.asString.trim()
+                            else -> ""
+                        }
+                    } catch (_: Throwable) { "" }
+
+                    val plot = info.str("plot").ifBlank { info.str("description") }
+                    val year = info.str("releasedate").ifBlank { info.str("releaseDate") }.take(4)
+                    val duration = info.str("duration")
+                    val rating = info.str("rating")
+                    val genre = info.str("genre")
+                    val director = info.str("director")
+                    val cast = info.str("cast").ifBlank { info.str("actors") }
+                    val coverUrl = info.str("cover_big").ifBlank { info.str("movie_image") }
+                    val title = info.str("name").ifBlank { movieData.str("name") }
+
                     VodDetails(
-                        plot = info.get("plot")?.asString.orEmpty().ifBlank {
-                            info.get("description")?.asString.orEmpty()
-                        },
-                        year = info.get("releasedate")?.asString.orEmpty().take(4),
-                        duration = info.get("duration")?.asString.orEmpty(),
-                        rating = info.get("rating")?.asString.orEmpty()
+                        plot = plot,
+                        year = year,
+                        duration = duration,
+                        rating = rating,
+                        genre = genre,
+                        director = director,
+                        cast = cast,
+                        backdropUrl = backdropUrl,
+                        coverUrl = coverUrl,
+                        title = title
                     )
                 }
             } catch (_: Exception) {

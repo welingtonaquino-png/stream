@@ -54,7 +54,7 @@ class MovieDetailActivity : AppCompatActivity() {
         prefs = PrefsManager(this)
         db = IptvDatabase(this)
         repo = XtreamRepository(app.okHttpClient, db)
-        artworkResolver = ArtworkFallbackResolver(this, app.okHttpClient)
+        artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
 
         vodId = intent.getStringExtra(EXTRA_VOD_ID).orEmpty()
         vodTitle = intent.getStringExtra(EXTRA_VOD_TITLE).orEmpty()
@@ -127,38 +127,45 @@ class MovieDetailActivity : AppCompatActivity() {
         val creds = prefs.getCredentials() ?: return
         binding.progressMovie.visibility = View.VISIBLE
         lifecycleScope.launch {
-            val details = repo.getVodDetails(creds, vodId, vodTitle, vodCover)
+            val details = repo.getVodDetails(creds, vodId)
             binding.progressMovie.visibility = View.GONE
 
-            binding.tvMovieTitle.text = details.title
-            currentPlot = details.plot
-            binding.tvMoviePlot.text = details.plot.ifBlank { "Sem sinopse disponível para este filme." }
+            val resolvedTitle = details?.title?.ifBlank { vodTitle } ?: vodTitle
+            binding.tvMovieTitle.text = resolvedTitle
+            currentPlot = details?.plot.orEmpty()
+            binding.tvMoviePlot.text = currentPlot.ifBlank { "Sem sinopse disponível para este filme." }
 
             val metaParts = mutableListOf<String>()
-            if (details.rating.isNotBlank() && details.rating != "0") metaParts.add("★ ${details.rating}")
-            if (details.year.isNotBlank()) metaParts.add(details.year)
-            if (details.duration.isNotBlank()) metaParts.add(details.duration)
-            if (details.genre.isNotBlank()) metaParts.add(details.genre)
+            val rating = details?.rating.orEmpty()
+            val year = details?.year.orEmpty()
+            val duration = details?.duration.orEmpty()
+            val genre = details?.genre.orEmpty()
+            if (rating.isNotBlank() && rating != "0") metaParts.add("★ $rating")
+            if (year.isNotBlank()) metaParts.add(year)
+            if (duration.isNotBlank()) metaParts.add(duration)
+            if (genre.isNotBlank()) metaParts.add(genre)
             metaParts.add(vodExt.uppercase())
             binding.tvMovieMeta.text = metaParts.joinToString("  •  ")
 
             val credits = listOfNotNull(
-                details.director.takeIf { it.isNotBlank() }?.let { "Dir.: $it" },
-                details.cast.takeIf { it.isNotBlank() }?.let { "Elenco: $it" }
+                details?.director?.takeIf { it.isNotBlank() }?.let { "Dir.: $it" },
+                details?.cast?.takeIf { it.isNotBlank() }?.let { "Elenco: $it" }
             ).joinToString("  •  ")
             if (credits.isNotBlank()) {
                 binding.tvMovieCredits.text = credits
                 binding.tvMovieCredits.visibility = View.VISIBLE
             }
 
-            if (details.coverUrl.isNotBlank()) {
-                binding.ivMoviePoster.load(details.coverUrl) {
+            val resolvedCover = details?.coverUrl.orEmpty()
+            if (resolvedCover.isNotBlank()) {
+                binding.ivMoviePoster.load(resolvedCover) {
                     placeholder(R.drawable.ic_placeholder_tv)
                     error(R.drawable.ic_placeholder_tv)
                 }
             }
-            if (details.backdropUrl.isNotBlank()) {
-                binding.ivMovieBackdrop.load(details.backdropUrl) { crossfade(true) }
+            val resolvedBackdrop = details?.backdropUrl.orEmpty()
+            if (resolvedBackdrop.isNotBlank()) {
+                binding.ivMovieBackdrop.load(resolvedBackdrop) { crossfade(true) }
             }
 
             // Related movies from same category

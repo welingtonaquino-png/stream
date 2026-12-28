@@ -44,6 +44,12 @@ data class Credentials(
         }
     }
 
+    fun buildVodUrl(vodId: String, ext: String): String {
+        if (vodId.startsWith("http://") || vodId.startsWith("https://")) return vodId
+        val cleanExt = ext.ifBlank { "mp4" }
+        return "$cleanServer/movie/$username/$password/$vodId.$cleanExt"
+    }
+
     fun buildEpisodeUrl(episodeId: String, ext: String): String {
         val cleanExt = ext.ifBlank { "mp4" }
         return "$cleanServer/series/$username/$password/$episodeId.$cleanExt"
@@ -114,7 +120,13 @@ data class VodDetails(
     val plot: String,
     val year: String,
     val duration: String,
-    val rating: String
+    val rating: String,
+    val genre: String = "",
+    val director: String = "",
+    val cast: String = "",
+    val backdropUrl: String = "",
+    val coverUrl: String = "",
+    val title: String = ""
 )
 
 data class UpdateInfo(

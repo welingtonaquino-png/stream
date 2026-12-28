@@ -1012,7 +1012,7 @@ class MainActivity : AppCompatActivity() {
                 else -> ThemeUtils.THEME_SKY
             }
             prefs.setAppTheme(next)
-            applyDynamicTheme()
+            applyCurrentThemeVisuals()
             refreshMainMenuDrawerLabels()
             Toast.makeText(this, "Tema: ${ThemeUtils.themeName(next)}", Toast.LENGTH_SHORT).show()
         }
