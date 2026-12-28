@@ -1260,9 +1260,6 @@ class PlayerActivity : AppCompatActivity() {
             items.add("Protocolo de transmissão (Atual: $proto)")
             actions.add { toggleLiveProtocol() }
 
-            items.add("Tela Dividida (Multi-Tela 2x)")
-            actions.add { openMultiViewPicker() }
-
             items.add("Voltar ao Canal Anterior (Tecla 0)")
             actions.add { recallPreviousChannel() }
 
@@ -2037,17 +2034,20 @@ class PlayerActivity : AppCompatActivity() {
     private fun loadShortEpg(streamId: String) {
         val creds = prefs.getCredentials() ?: return
         val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
+        val chName = binding.tvPlayerTitle.text?.toString().orEmpty()
+        fun bindEpgUi(epg: com.streamx.lite.model.EpgNowNext?) {
+            val now = epg?.now ?: return
+            binding.tvEpgNow.text = "Agora: ${now.title}"
+            binding.tvEpgTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
+            binding.progressPlayerEpg.progress = now.progressPercent()
+            currentNextEpg = epg.next
+            binding.tvEpgNext.text = epg.next?.let { "A seguir (${it.startLabel}): ${it.title}  ⏰ (tocar para lembrar)" }.orEmpty()
+            binding.epgOverlayBox.visibility = View.VISIBLE
+        }
+        bindEpgUi(repo.getCachedEpg(streamId, chName))
         lifecycleScope.launch {
-            val epg = repo.getShortEpgNowNext(creds, streamId)
-            val now = epg.now
-            if (now != null) {
-                binding.tvEpgNow.text = "Agora: ${now.title}"
-                binding.tvEpgTime.text = if (now.startLabel.isNotEmpty()) "${now.startLabel} - ${now.endLabel}" else ""
-                binding.progressPlayerEpg.progress = now.progressPercent()
-                currentNextEpg = epg.next
-                binding.tvEpgNext.text = epg.next?.let { "A seguir (${it.startLabel}): ${it.title}  ⏰ (tocar para lembrar)" }.orEmpty()
-                binding.epgOverlayBox.visibility = View.VISIBLE
-            }
+            val epg = repo.getShortEpgNowNext(creds, streamId, chName)
+            bindEpgUi(epg)
         }
     }
 

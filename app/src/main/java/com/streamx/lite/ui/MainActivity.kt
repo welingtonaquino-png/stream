@@ -210,7 +210,7 @@ class MainActivity : AppCompatActivity() {
                     focusedChannel = lastCh
                     channelGuideAdapter.setActiveStream(lastCh.streamId)
                     timelineEpgAdapter.setActiveStream(lastCh.streamId)
-                    updatePreviewPanelInfo(lastCh, repo.getCachedEpg(lastCh.streamId))
+                    updatePreviewPanelInfo(lastCh, repo.getCachedEpg(lastCh.streamId, lastCh.name))
                 }
 
                 loadCategoriesAndResetStreams(
@@ -245,7 +245,7 @@ class MainActivity : AppCompatActivity() {
                     } else if (!DeviceUtils.isCompactMobile(this@MainActivity)) {
                         playInMiniPlayer(lastCh)
                         lifecycleScope.launch {
-                            val epg = repo.getShortEpgNowNext(creds, lastCh.streamId)
+                            val epg = repo.getShortEpgNowNext(creds, lastCh.streamId, lastCh.name)
                             if (previewChannel?.streamId == lastCh.streamId) {
                                 updatePreviewPanelInfo(lastCh, epg)
                             }
@@ -275,7 +275,7 @@ class MainActivity : AppCompatActivity() {
                     previewChannel = ch
                     focusedChannel = ch
                     channelGuideAdapter.setActiveStream(ch.streamId)
-                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
+                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId, ch.name))
                     val pos = channelGuideAdapter.findPositionByStreamId(ch.streamId)
                     if (pos >= 0) {
                         val lm = binding.rvStreams.layoutManager as? LinearLayoutManager
@@ -383,7 +383,7 @@ class MainActivity : AppCompatActivity() {
                 focusUpdateJob = lifecycleScope.launch {
                     delay(140L)
                     if (focusedChannel?.streamId == item.streamId) {
-                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId))
+                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId, item.name))
                     }
                 }
             },
@@ -433,7 +433,7 @@ class MainActivity : AppCompatActivity() {
                 focusUpdateJob = lifecycleScope.launch {
                     delay(140L)
                     if (focusedChannel?.streamId == item.streamId) {
-                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId))
+                        updatePreviewPanelInfo(item, epg ?: repo.getCachedEpg(item.streamId, item.name))
                     }
                 }
             },
@@ -2139,7 +2139,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 previewChannel?.takeIf { it.streamId == focusStreamId }?.let { ch ->
                     focusedChannel = ch
-                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
+                    updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId, ch.name))
                 }
             }
         }
@@ -2254,7 +2254,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showLiveProgramImdbInfo(ch: StreamItem, customQuery: String? = null) {
-        val epgNow = repo.getCachedEpg(ch.streamId)?.now
+        val epgNow = repo.getCachedEpg(ch.streamId, ch.name)?.now
         val queryTitle = customQuery?.trim()?.ifBlank { null } ?: epgNow?.title?.trim().orEmpty()
         if (queryTitle.isBlank()) {
             promptLiveImdbManualSearch(ch, "")
@@ -2424,7 +2424,7 @@ class MainActivity : AppCompatActivity() {
         val accent = ThemeUtils.accentColor(this)
         val accentFill = ThemeUtils.accentFillColor(this)
         val border = ThemeUtils.borderColor(this)
-        val epgNowTitle = repo.getCachedEpg(ch.streamId)?.now?.title?.trim().orEmpty()
+        val epgNowTitle = repo.getCachedEpg(ch.streamId, ch.name)?.now?.title?.trim().orEmpty()
 
         val dialog = android.app.Dialog(this).apply {
             requestWindowFeature(android.view.Window.FEATURE_NO_TITLE)
@@ -2551,10 +2551,6 @@ class MainActivity : AppCompatActivity() {
             OptEntry(if (ch.isFavorite) "★" else "☆", favTitle, favSub) {
                 binding.btnFsFav.performClick()
                 if (isInstantFullscreen) showFsOsdTemporarily()
-            },
-            OptEntry("📺", "Multi-Tela 2x", "Abrir no Player Avançado com dois canais") {
-                exitInstantLiveFullscreen(keepPlaying = true)
-                openFullPlayer(ch, forceAdvancedPlayer = true)
             }
         ))
 
@@ -2811,7 +2807,16 @@ class MainActivity : AppCompatActivity() {
                 or View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
         )
 
-        updateFsOsdInfo(ch, repo.getCachedEpg(ch.streamId))
+        val cachedFsEpg = repo.getCachedEpg(ch.streamId, ch.name)
+        updateFsOsdInfo(ch, cachedFsEpg)
+        if (cachedFsEpg?.now == null) {
+            lifecycleScope.launch {
+                val freshEpg = repo.getShortEpgNowNext(creds, ch.streamId, ch.name)
+                if (isInstantFullscreen && previewChannel?.streamId == ch.streamId && freshEpg.now != null) {
+                    updateFsOsdInfo(ch, freshEpg)
+                }
+            }
+        }
         showFsOsdTemporarily()
         binding.miniPlayerView.post {
             try {
@@ -2868,7 +2873,7 @@ class MainActivity : AppCompatActivity() {
             focusedChannel = activeCh
             channelGuideAdapter.setActiveStream(activeCh.streamId)
             timelineEpgAdapter.setActiveStream(activeCh.streamId)
-            updatePreviewPanelInfo(activeCh, repo.getCachedEpg(activeCh.streamId))
+            updatePreviewPanelInfo(activeCh, repo.getCachedEpg(activeCh.streamId, activeCh.name))
 
             val pos = channelGuideAdapter.findPositionByStreamId(activeCh.streamId)
             if (pos >= 0) {
@@ -2978,8 +2983,8 @@ class MainActivity : AppCompatActivity() {
                         focusedChannel = picked
                         channelGuideAdapter.setActiveStream(picked.streamId)
                         timelineEpgAdapter.setActiveStream(picked.streamId)
-                        updatePreviewPanelInfo(picked, repo.getCachedEpg(picked.streamId))
-                        updateFsOsdInfo(picked, repo.getCachedEpg(picked.streamId))
+                        updatePreviewPanelInfo(picked, repo.getCachedEpg(picked.streamId, picked.name))
+                        updateFsOsdInfo(picked, repo.getCachedEpg(picked.streamId, picked.name))
                         playInMiniPlayer(picked)
                         closeMiniSideGuide()
                         showFsOsdTemporarily()
@@ -3040,8 +3045,8 @@ class MainActivity : AppCompatActivity() {
             previewChannel = adj
             focusedChannel = adj
             channelGuideAdapter.setActiveStream(adj.streamId)
-            updatePreviewPanelInfo(adj, repo.getCachedEpg(adj.streamId))
-            updateFsOsdInfo(adj, repo.getCachedEpg(adj.streamId))
+            updatePreviewPanelInfo(adj, repo.getCachedEpg(adj.streamId, adj.name))
+            updateFsOsdInfo(adj, repo.getCachedEpg(adj.streamId, adj.name))
             showFsOsdTemporarily()
             currentFocus?.clearFocus()
 
@@ -3051,7 +3056,7 @@ class MainActivity : AppCompatActivity() {
                 delay(260L)
                 if (isInstantFullscreen && previewChannel?.streamId == targetId) {
                     playInMiniPlayer(adj)
-                    val epg = repo.getShortEpgNowNext(creds, targetId)
+                    val epg = repo.getShortEpgNowNext(creds, targetId, adj.name)
                     if (previewChannel?.streamId == targetId) {
                         updatePreviewPanelInfo(adj, epg)
                         updateFsOsdInfo(adj, epg)
@@ -3133,8 +3138,8 @@ class MainActivity : AppCompatActivity() {
                             previewChannel = ch
                             focusedChannel = ch
                             channelGuideAdapter.setActiveStream(ch.streamId)
-                            updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId))
-                            updateFsOsdInfo(ch, repo.getCachedEpg(ch.streamId))
+                            updatePreviewPanelInfo(ch, repo.getCachedEpg(ch.streamId, ch.name))
+                            updateFsOsdInfo(ch, repo.getCachedEpg(ch.streamId, ch.name))
                             showFsOsdTemporarily()
                             playInMiniPlayer(ch)
                         }
