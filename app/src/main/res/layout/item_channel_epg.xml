@@ -11,6 +11,14 @@
     android:paddingEnd="14dp"
     android:paddingVertical="6dp">
 
+    <View
+        android:id="@+id/viewChannelAccentBar"
+        android:layout_width="3dp"
+        android:layout_height="42dp"
+        android:layout_marginEnd="6dp"
+        android:background="@drawable/bg_accent_bar"
+        android:visibility="invisible" />
+
     <TextView
         android:id="@+id/tvChannelNum"
         android:layout_width="34dp"

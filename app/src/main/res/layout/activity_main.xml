@@ -295,6 +295,24 @@
         android:textStyle="bold"
         android:visibility="gone" />
 
+    <!-- Mobile Horizontal Quick Category Chips -->
+    <HorizontalScrollView
+        android:id="@+id/mobileCategoryChipsScroll"
+        android:layout_width="match_parent"
+        android:layout_height="36dp"
+        android:background="@color/bg_dark"
+        android:paddingHorizontal="10dp"
+        android:scrollbars="none"
+        android:visibility="gone">
+
+        <LinearLayout
+            android:id="@+id/mobileCategoryChipsContainer"
+            android:layout_width="wrap_content"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal" />
+    </HorizontalScrollView>
+
     <!-- Sync Banner -->
     <LinearLayout
         android:id="@+id/syncBanner"
@@ -363,6 +381,19 @@
             android:layout_weight="1"
             android:orientation="vertical"
             android:padding="8dp">
+
+            <TextView
+                android:id="@+id/tvActiveCategoryHeader"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="4dp"
+                android:ellipsize="end"
+                android:maxLines="1"
+                android:paddingHorizontal="4dp"
+                android:text="Todos os Canais"
+                android:textColor="@color/text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
 
             <!-- Quick Live TV Quality & Anti-Duplicate Filter Chips -->
             <HorizontalScrollView
@@ -602,14 +633,29 @@
             <FrameLayout
                 android:id="@+id/miniPlayerContainer"
                 android:layout_width="match_parent"
-                android:layout_height="170dp"
-                android:background="#000000"
+                android:layout_height="174dp"
+                android:background="@drawable/bg_mini_player_frame"
+                android:clipToOutline="true"
                 android:focusable="true">
 
                 <org.videolan.libvlc.util.VLCVideoLayout
                     android:id="@+id/miniPlayerView"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent" />
+
+                <TextView
+                    android:id="@+id/tvMiniLiveBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_gravity="top|start"
+                    android:layout_margin="8dp"
+                    android:background="@drawable/bg_live_badge"
+                    android:paddingHorizontal="7dp"
+                    android:paddingVertical="2dp"
+                    android:text="● AO VIVO"
+                    android:textColor="#FFFFFF"
+                    android:textSize="9sp"
+                    android:textStyle="bold" />
 
                 <TextView
                     android:id="@+id/tvMiniHint"

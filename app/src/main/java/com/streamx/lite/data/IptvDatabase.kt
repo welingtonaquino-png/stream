@@ -182,6 +182,12 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    fun getStreamCount(type: String): Int {
+        readableDatabase.rawQuery("SELECT COUNT(*) FROM streams WHERE type = ?", arrayOf(type)).use { c ->
+            return if (c.moveToFirst()) c.getInt(0) else 0
+        }
+    }
+
     fun hasData(): Boolean {
         val db = readableDatabase
         db.rawQuery("SELECT COUNT(*) FROM streams LIMIT 1", null).use { c ->

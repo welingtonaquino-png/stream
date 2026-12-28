@@ -1,13 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
-    android:layout_height="38dp"
+    android:layout_height="40dp"
     android:layout_marginBottom="4dp"
     android:background="@drawable/bg_sky_row"
     android:focusable="true"
     android:gravity="center_vertical"
     android:orientation="horizontal"
-    android:paddingHorizontal="10dp">
+    android:paddingStart="6dp"
+    android:paddingEnd="10dp">
+
+    <View
+        android:id="@+id/viewCatAccentBar"
+        android:layout_width="3dp"
+        android:layout_height="20dp"
+        android:layout_marginEnd="8dp"
+        android:background="@drawable/bg_accent_bar"
+        android:visibility="invisible" />
 
     <TextView
         android:id="@+id/tvCategoryName"

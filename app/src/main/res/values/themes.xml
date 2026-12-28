@@ -1,12 +1,54 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.StreamXLite" parent="Theme.MaterialComponents.DayNight.NoActionBar">
+    <style name="Theme.StreamXLite" parent="Theme.MaterialComponents.NoActionBar">
         <item name="colorPrimary">@color/sky_blue</item>
         <item name="colorPrimaryVariant">@color/surface_elevated</item>
-        <item name="colorOnPrimary">@color/text_primary</item>
+        <item name="colorOnPrimary">#FFFFFF</item>
+        <item name="colorSecondary">@color/sky_cyan</item>
+        <item name="colorOnSecondary">#070C17</item>
+        <item name="colorSurface">#0D1424</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorAccent">@color/sky_blue</item>
+        <item name="colorControlActivated">@color/sky_blue</item>
+        <item name="colorControlHighlight">#3300A8FF</item>
         <item name="android:windowBackground">@color/bg_dark</item>
         <item name="android:statusBarColor">@color/header_bg</item>
         <item name="android:navigationBarColor">@color/bg_dark</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="alertDialogTheme">@style/ThemeOverlay.StreamX.AlertDialog</item>
+        <item name="android:alertDialogTheme">@style/ThemeOverlay.StreamX.AlertDialog</item>
+    </style>
+
+    <style name="ThemeOverlay.StreamX.AlertDialog" parent="ThemeOverlay.MaterialComponents.MaterialAlertDialog">
+        <item name="android:windowBackground">@drawable/bg_dialog_glass</item>
+        <item name="android:colorBackground">#0D1424</item>
+        <item name="colorSurface">#0D1424</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorPrimary">@color/sky_blue</item>
+        <item name="colorAccent">@color/sky_blue</item>
+        <item name="android:textColorPrimary">@color/text_primary</item>
+        <item name="android:textColorSecondary">@color/text_secondary</item>
+        <item name="android:textColorAlertDialogListItem">@color/text_primary</item>
+        <item name="buttonBarPositiveButtonStyle">@style/Widget.StreamX.DialogButton.Positive</item>
+        <item name="buttonBarNegativeButtonStyle">@style/Widget.StreamX.DialogButton.Negative</item>
+        <item name="buttonBarNeutralButtonStyle">@style/Widget.StreamX.DialogButton.Neutral</item>
+    </style>
+
+    <style name="Widget.StreamX.DialogButton.Positive" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/sky_cyan</item>
+        <item name="android:textStyle">bold</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <style name="Widget.StreamX.DialogButton.Negative" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/text_secondary</item>
+        <item name="android:textAllCaps">false</item>
+    </style>
+
+    <style name="Widget.StreamX.DialogButton.Neutral" parent="Widget.MaterialComponents.Button.TextButton.Dialog">
+        <item name="android:textColor">@color/star_gold</item>
+        <item name="android:textAllCaps">false</item>
     </style>
 
     <style name="Theme.StreamXLite.Fullscreen" parent="Theme.StreamXLite">

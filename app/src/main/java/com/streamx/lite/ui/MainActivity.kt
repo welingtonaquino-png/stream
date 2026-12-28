@@ -111,6 +111,8 @@ class MainActivity : AppCompatActivity() {
 
     private var currentOffset = 0
     private var isLoadingPage = false
+    private var streamsLoadGen = 0L
+    private var autoSyncedVodOnce = false
     private var endReached = false
     private val pageSize = 100
 
@@ -181,7 +183,7 @@ class MainActivity : AppCompatActivity() {
                     finish()
                 } else {
                     lastBackPressMs = now
-                    Toast.makeText(this@MainActivity, "Pressione Voltar novamente para sair", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Pressione Voltar novamente para sair", longDuration = false)
                 }
             }
         })
@@ -226,7 +228,7 @@ class MainActivity : AppCompatActivity() {
                         if (silentRes.isSuccess) {
                             prefs.setLastSyncMs(System.currentTimeMillis())
                             withContext(Dispatchers.Main) {
-                                Toast.makeText(this@MainActivity, "Lista atualizada em segundo plano.", Toast.LENGTH_SHORT).show()
+                                AppToast.show(this@MainActivity, "Lista atualizada em segundo plano.", longDuration = false)
                                 loadCategoriesAndResetStreams(
                                     preferredCategoryId = selectedCategoryId.takeIf { it != "ALL" },
                                     focusStreamId = previewChannel?.streamId
@@ -336,7 +338,7 @@ class MainActivity : AppCompatActivity() {
                                         db.setCategoryPinned(cat.id, cat.type, nextPin)
                                         withContext(Dispatchers.Main) {
                                             val msg = if (nextPin) "'${cat.name}' fixada no topo." else "'${cat.name}' desafixada."
-                                            Toast.makeText(this@MainActivity, msg, Toast.LENGTH_SHORT).show()
+                                            AppToast.show(this@MainActivity, msg, longDuration = false)
                                             loadCategoriesAndResetStreams()
                                         }
                                     }
@@ -345,7 +347,7 @@ class MainActivity : AppCompatActivity() {
                                     lifecycleScope.launch(Dispatchers.IO) {
                                         db.setCategoryHidden(cat.id, cat.type, true)
                                         withContext(Dispatchers.Main) {
-                                            Toast.makeText(this@MainActivity, "'${cat.name}' ocultada.", Toast.LENGTH_SHORT).show()
+                                            AppToast.show(this@MainActivity, "'${cat.name}' ocultada.", longDuration = false)
                                             loadCategoriesAndResetStreams()
                                         }
                                     }
@@ -363,7 +365,6 @@ class MainActivity : AppCompatActivity() {
         binding.rvCategories.itemAnimator = null
         binding.rvCategories.adapter = categoryAdapter
 
-        binding.rvStreams.setHasFixedSize(true)
         binding.rvStreams.setItemViewCacheSize(24)
         binding.rvStreams.itemAnimator = null
 
@@ -575,6 +576,8 @@ class MainActivity : AppCompatActivity() {
                 selectedCategoryName = cat.name
                 binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
                 categoryAdapter.setSelected(cat.id)
+                refreshMobileCategoryChips()
+                updateActiveCategoryHeader()
                 resetAndLoadStreams()
             }
         } else {
@@ -583,6 +586,8 @@ class MainActivity : AppCompatActivity() {
             selectedCategoryName = cat.name
             binding.btnMobileCategory.text = "Categoria: ${cat.name} ▾"
             categoryAdapter.setSelected(cat.id)
+            refreshMobileCategoryChips()
+            updateActiveCategoryHeader()
             resetAndLoadStreams()
         }
     }
@@ -616,13 +621,17 @@ class MainActivity : AppCompatActivity() {
         binding.btnSort.visibility = if (showSort) View.VISIBLE else View.GONE
         binding.btnRecentChannels.visibility = View.GONE
         val showQuality = !favoritesMode && !continueMode && currentType == StreamType.LIVE
-        binding.btnQualityFilter.visibility = if (showQuality) View.VISIBLE else View.GONE
+        binding.btnQualityFilter.visibility = View.GONE
         binding.btnQualityFilter.text = qualityFilterShortLabel(prefs.getLiveQualityFilter())
         binding.liveQualityChipsBar.visibility = if (showQuality && !guideMode) View.VISIBLE else View.GONE
         syncLiveQualityChips(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
         MotionUtils.fadeInSoft(binding.rvStreams, 170L, fromAlpha = 0.3f)
 
+        binding.mobileCategoryChipsScroll.visibility =
+            if (!favoritesMode && !continueMode && compactMobile && currentCategories.size > 1) View.VISIBLE else View.GONE
+
+        binding.rvStreams.recycledViewPool.clear()
         if (gridMode) {
             releaseMiniPlayer()
             val spans = when {
@@ -630,14 +639,17 @@ class MainActivity : AppCompatActivity() {
                 !DeviceUtils.isTv(this) -> 3
                 else -> 4
             }
+            binding.rvStreams.adapter = null
             binding.rvStreams.layoutManager = createTvGridLayoutManager(spans)
             binding.rvStreams.adapter = posterGridAdapter
         } else if (guideMode) {
             if (compactMobile) releaseMiniPlayer()
+            binding.rvStreams.adapter = null
             binding.rvStreams.layoutManager = createTvLinearLayoutManager(triggerPaging = true)
             binding.rvStreams.adapter = timelineEpgAdapter
         } else {
             if (compactMobile) releaseMiniPlayer()
+            binding.rvStreams.adapter = null
             binding.rvStreams.layoutManager = createTvLinearLayoutManager(triggerPaging = true)
             binding.rvStreams.adapter = channelGuideAdapter
         }
@@ -979,7 +991,7 @@ class MainActivity : AppCompatActivity() {
                 resetAndLoadStreams()
             } else {
                 val msg = if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)." else "Busca apenas na aba atual."
-                Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                AppToast.show(this@MainActivity, msg, longDuration = false)
             }
         }
 
@@ -1014,7 +1026,7 @@ class MainActivity : AppCompatActivity() {
             prefs.setAppTheme(next)
             applyCurrentThemeVisuals()
             refreshMainMenuDrawerLabels()
-            Toast.makeText(this, "Tema: ${ThemeUtils.themeName(next)}", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@MainActivity, "Tema: ${ThemeUtils.themeName(next)}", longDuration = false)
         }
         binding.menuItemQuality.setOnClickListener {
             closeMainMenuDrawer()
@@ -1028,11 +1040,7 @@ class MainActivity : AppCompatActivity() {
             globalSearchMode = !globalSearchMode
             binding.btnGlobalSearch.isSelected = globalSearchMode
             refreshMainMenuDrawerLabels()
-            Toast.makeText(
-                this,
-                if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)" else "Busca na aba atual",
-                Toast.LENGTH_SHORT
-            ).show()
+            AppToast.show(this@MainActivity, if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)" else "Busca na aba atual", longDuration = false)
             if (searchQuery.isNotBlank()) resetAndLoadStreams()
         }
         binding.menuItemSync.setOnClickListener {
@@ -1131,7 +1139,7 @@ class MainActivity : AppCompatActivity() {
 
     private fun showFullDayEpgDialog(ch: StreamItem) {
         lifecycleScope.launch {
-            Toast.makeText(this@MainActivity, "Carregando guia de ${ch.name}...", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@MainActivity, "Carregando guia de ${ch.name}...", longDuration = false)
             val list = repo.getFullDayEpg(creds, ch.streamId)
             val nowMs = System.currentTimeMillis()
             val lines = if (list.isEmpty()) {
@@ -1151,9 +1159,9 @@ class MainActivity : AppCompatActivity() {
                         val app = application as StreamXApp
                         val ok = app.scheduleProgramReminder(ch, prog, creds)
                         val msg = if (ok) "🔔 Lembrete agendado para ${prog.startLabel}: ${prog.title}" else "Programa já começou."
-                        Toast.makeText(this@MainActivity, msg, Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, msg, Toast.LENGTH_LONG).show()
                     } else {
-                        Toast.makeText(this@MainActivity, "Este programa já começou ou terminou.", Toast.LENGTH_SHORT).show()
+                        AppToast.show(this@MainActivity, "Este programa já começou ou terminou.", longDuration = false)
                     }
                 }
                 .setPositiveButton("Fechar", null)
@@ -1183,7 +1191,7 @@ class MainActivity : AppCompatActivity() {
         prefs.setLiveQualityFilter(mode)
         binding.btnQualityFilter.text = qualityFilterShortLabel(mode)
         syncLiveQualityChips(mode)
-        Toast.makeText(this, "Filtro: ${qualityFilterShortLabel(mode)}", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@MainActivity, "Filtro: ${qualityFilterShortLabel(mode)}", longDuration = false)
         MotionUtils.fadeInSoft(binding.rvStreams, 160L, fromAlpha = 0.25f)
         resetAndLoadStreams()
     }
@@ -1245,7 +1253,7 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onFontScaleChanged() {
-                    Toast.makeText(this@MainActivity, "Fonte: ${ThemeUtils.fontScaleName(prefs.getFontScaleMode())}", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Fonte: ${ThemeUtils.fontScaleName(prefs.getFontScaleMode())}", longDuration = false)
                     recreate()
                 }
 
@@ -1278,7 +1286,7 @@ class MainActivity : AppCompatActivity() {
                     lifecycleScope.launch(Dispatchers.IO) {
                         val restored = db.unhideAllCategories()
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(this@MainActivity, "$restored categorias restauradas.", Toast.LENGTH_SHORT).show()
+                            AppToast.show(this@MainActivity, "$restored categorias restauradas.", longDuration = false)
                             loadCategoriesAndResetStreams()
                         }
                     }
@@ -1294,9 +1302,9 @@ class MainActivity : AppCompatActivity() {
                         val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
                         if (prefs.getParentalPin().isBlank()) {
                             prefs.setParentalPin("0000")
-                            Toast.makeText(this@MainActivity, "$blocked categorias bloqueadas (PIN padrão: 0000).", Toast.LENGTH_LONG).show()
+                            AppToast.show(this@MainActivity, "$blocked categorias bloqueadas (PIN padrão: 0000).", longDuration = true)
                         } else {
-                            Toast.makeText(this@MainActivity, "$blocked categorias bloqueadas.", Toast.LENGTH_SHORT).show()
+                            AppToast.show(this@MainActivity, "$blocked categorias bloqueadas.", longDuration = false)
                         }
                         parentalUnlocked = false
                         loadCategoriesAndResetStreams()
@@ -1363,7 +1371,7 @@ class MainActivity : AppCompatActivity() {
             .setPositiveButton("Ler QR Code da TV") { _, _ ->
                 val raw = input.text.toString().trim()
                 if (raw.isBlank()) {
-                    Toast.makeText(this, "Informe a URL da lista M3U.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Informe a URL da lista M3U.", longDuration = false)
                 } else {
                     pendingQrSendMode = "m3u"
                     pendingQrM3uUrl = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
@@ -1391,7 +1399,7 @@ class MainActivity : AppCompatActivity() {
                 tvReceiveDialog?.dismiss()
                 tvReceiveServer?.stop()
                 tvReceiveServer = null
-                Toast.makeText(this@MainActivity, "✅ Conta e favoritos enviados para o celular!", Toast.LENGTH_LONG).show()
+                AppToast.show(this@MainActivity, "✅ Conta e favoritos enviados para o celular!", longDuration = true)
             }
         ) { payload ->
             tvReceiveDialog?.dismiss()
@@ -1408,17 +1416,17 @@ class MainActivity : AppCompatActivity() {
                     creds = newCreds
                     val kind = if (newCreds.isM3u) "Lista M3U" else "Conta"
                     val extra = if (syncedCount > 0) " + $syncedCount itens" else ""
-                    Toast.makeText(this@MainActivity, "$kind recebida$extra! Sincronizando...", Toast.LENGTH_LONG).show()
+                    AppToast.show(this@MainActivity, "$kind recebida$extra! Sincronizando...", longDuration = true)
                     runSync()
                 } else if (syncedCount > 0) {
-                    Toast.makeText(this@MainActivity, "$syncedCount favoritos/histórico sincronizados!", Toast.LENGTH_LONG).show()
+                    AppToast.show(this@MainActivity, "$syncedCount favoritos/histórico sincronizados!", longDuration = true)
                     loadCategoriesAndResetStreams()
                 }
             }
         }
         val pairUrl = server.start()
         if (pairUrl == null) {
-            Toast.makeText(this, "Conecte a TV Box ao Wi-Fi para gerar o QR Code.", Toast.LENGTH_LONG).show()
+            AppToast.show(this@MainActivity, "Conecte a TV Box ao Wi-Fi para gerar o QR Code.", longDuration = true)
             return
         }
         tvReceiveServer = server
@@ -1427,7 +1435,7 @@ class MainActivity : AppCompatActivity() {
         } catch (e: Exception) {
             server.stop()
             tvReceiveServer = null
-            Toast.makeText(this, "Erro ao gerar QR Code: ${e.message}", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@MainActivity, "Erro ao gerar QR Code: ${e.message}", longDuration = false)
             return
         }
         val dp = resources.displayMetrics.density
@@ -1485,12 +1493,12 @@ class MainActivity : AppCompatActivity() {
         val token = uri?.getQueryParameter("t").orEmpty()
 
         if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
-            Toast.makeText(this, "QR Code inválido. Gere o código na TV Box.", Toast.LENGTH_LONG).show()
+            AppToast.show(this@MainActivity, "QR Code inválido. Gere o código na TV Box.", longDuration = true)
             return
         }
 
         val exportUrl = "http://$host:$port/export?t=$token"
-        Toast.makeText(this, "Buscando conta e favoritos da TV Box...", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@MainActivity, "Buscando conta e favoritos da TV Box...", longDuration = false)
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
@@ -1525,18 +1533,18 @@ class MainActivity : AppCompatActivity() {
                         creds = newCreds
                         val kind = if (newCreds.isM3u) "Lista M3U" else "Conta"
                         val extra = if (syncedCount > 0) " + $syncedCount itens" else ""
-                        Toast.makeText(this@MainActivity, "✅ $kind recebida da TV$extra! Sincronizando...", Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, "✅ $kind recebida da TV$extra! Sincronizando...", longDuration = true)
                         runSync()
                     } else if (syncedCount > 0) {
-                        Toast.makeText(this@MainActivity, "✅ $syncedCount favoritos/histórico recebidos da TV!", Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, "✅ $syncedCount favoritos/histórico recebidos da TV!", longDuration = true)
                         loadCategoriesAndResetStreams()
                     } else {
-                        Toast.makeText(this@MainActivity, "Nenhum dado encontrado na TV Box.", Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, "Nenhum dado encontrado na TV Box.", longDuration = true)
                     }
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
-                    Toast.makeText(this@MainActivity, "Erro ao puxar da TV: ${e.message}", Toast.LENGTH_LONG).show()
+                    AppToast.show(this@MainActivity, "Erro ao puxar da TV: ${e.message}", longDuration = true)
                 }
             }
         }
@@ -1553,18 +1561,14 @@ class MainActivity : AppCompatActivity() {
         val token = uri?.getQueryParameter("t").orEmpty()
 
         if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
-            Toast.makeText(
-                this,
-                "QR Code inválido. Gere o código na TV Box.",
-                Toast.LENGTH_LONG
-            ).show()
+            AppToast.show(this@MainActivity, "QR Code inválido. Gere o código na TV Box.", longDuration = true)
             return
         }
 
         val postUrl = "http://$host:$port/pair"
         val mode = pendingQrSendMode
         val m3uUrl = pendingQrM3uUrl
-        Toast.makeText(this, "Enviando dados para a TV...", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@MainActivity, "Enviando dados para a TV...", longDuration = false)
 
         lifecycleScope.launch(Dispatchers.IO) {
             val resultMsg = try {
@@ -1616,7 +1620,7 @@ class MainActivity : AppCompatActivity() {
             }
 
             withContext(Dispatchers.Main) {
-                Toast.makeText(this@MainActivity, resultMsg, Toast.LENGTH_LONG).show()
+                AppToast.show(this@MainActivity, resultMsg, longDuration = true)
             }
         }
     }
@@ -1630,16 +1634,12 @@ class MainActivity : AppCompatActivity() {
                 (info.expDateMs > 0L && info.expDateMs <= now)
             if (isExpired) {
                 val dateStr = if (info.expDateMs > 0L) " em ${fmt.format(Date(info.expDateMs))}" else ""
-                Toast.makeText(this@MainActivity, "⚠ Sua lista IPTV expirou$dateStr!", Toast.LENGTH_LONG).show()
+                AppToast.show(this@MainActivity, "⚠ Sua lista IPTV expirou$dateStr!", longDuration = true)
             } else if (info.expDateMs > 0L) {
                 val daysLeft = ((info.expDateMs - now) / 86_400_000L).toInt()
                 if (daysLeft <= 3) {
                     val label = if (daysLeft <= 0) "hoje" else "em $daysLeft dia(s)"
-                    Toast.makeText(
-                        this@MainActivity,
-                        "⚠ Sua lista IPTV vence $label (${fmt.format(Date(info.expDateMs))}).",
-                        Toast.LENGTH_LONG
-                    ).show()
+                    AppToast.show(this@MainActivity, "⚠ Sua lista IPTV vence $label (${fmt.format(Date(info.expDateMs))}).", longDuration = true)
                 }
             }
         }
@@ -1647,10 +1647,10 @@ class MainActivity : AppCompatActivity() {
 
     private fun showAccountStatusDialog() {
         lifecycleScope.launch {
-            Toast.makeText(this@MainActivity, "Consultando servidor...", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@MainActivity, "Consultando servidor...", longDuration = false)
             val info = repo.getAccountInfo(creds)
             if (info == null) {
-                Toast.makeText(this@MainActivity, "Não foi possível consultar o status da conta.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@MainActivity, "Não foi possível consultar o status da conta.", longDuration = false)
                 return@launch
             }
             val fmt = SimpleDateFormat("dd/MM/yyyy HH:mm", Locale.getDefault())
@@ -1689,7 +1689,7 @@ class MainActivity : AppCompatActivity() {
             val ids = prefs.getRecentLiveChannelIds()
             val channels = withContext(Dispatchers.IO) { db.getLiveStreamsByIds(ids) }
             if (channels.isEmpty()) {
-                Toast.makeText(this@MainActivity, "Nenhum canal recente ainda.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@MainActivity, "Nenhum canal recente ainda.", longDuration = false)
                 return@launch
             }
             val names = channels.mapIndexed { idx, c -> "${idx + 1}. ${c.name}" }.toTypedArray()
@@ -1721,7 +1721,7 @@ class MainActivity : AppCompatActivity() {
                     3 -> prefs.setSubtitleColor(0)
                     4 -> prefs.setSubtitleColor(1)
                 }
-                Toast.makeText(this, "Estilo de legenda atualizado.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@MainActivity, "Estilo de legenda atualizado.", longDuration = false)
             }
             .setNegativeButton("Fechar", null)
             .show()
@@ -1737,10 +1737,10 @@ class MainActivity : AppCompatActivity() {
                 val app = application as StreamXApp
                 if (m == 0) {
                     app.cancelSleepTimer()
-                    Toast.makeText(this, "Sleep Timer desativado.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Sleep Timer desativado.", longDuration = false)
                 } else {
                     app.scheduleSleepTimer(m)
-                    Toast.makeText(this, "O app fechará automaticamente em $m minutos.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "O app fechará automaticamente em $m minutos.", longDuration = false)
                 }
             }
             .setNegativeButton("Cancelar", null)
@@ -1794,7 +1794,7 @@ class MainActivity : AppCompatActivity() {
                 val usr = etUsr.text.toString().trim()
                 val pwd = etPwd.text.toString().trim()
                 if (srvRaw.isBlank() || usr.isBlank() || pwd.isBlank()) {
-                    Toast.makeText(this, "Preencha servidor, usuário e senha.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Preencha servidor, usuário e senha.", longDuration = false)
                     return@setPositiveButton
                 }
                 val srv = if (srvRaw.startsWith("http://") || srvRaw.startsWith("https://")) srvRaw else "http://$srvRaw"
@@ -1828,11 +1828,7 @@ class MainActivity : AppCompatActivity() {
                 val pin = input.text.toString().trim()
                 prefs.setParentalPin(pin)
                 parentalUnlocked = false
-                Toast.makeText(
-                    this,
-                    if (pin.isBlank()) "Controle parental desativado." else "PIN salvo com sucesso!",
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppToast.show(this@MainActivity, if (pin.isBlank()) "Controle parental desativado." else "PIN salvo com sucesso!", longDuration = false)
                 loadCategoriesAndResetStreams()
             }
             .setNegativeButton("Cancelar", null)
@@ -1851,7 +1847,7 @@ class MainActivity : AppCompatActivity() {
                 if (input.text.toString().trim() == prefs.getParentalPin()) {
                     onSuccess()
                 } else {
-                    Toast.makeText(this, "PIN incorreto.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "PIN incorreto.", longDuration = false)
                 }
             }
             .setNegativeButton("Cancelar", null)
@@ -1963,10 +1959,10 @@ class MainActivity : AppCompatActivity() {
 
             res.onSuccess {
                 prefs.setLastSyncMs(System.currentTimeMillis())
-                Toast.makeText(this@MainActivity, "Lista atualizada!", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@MainActivity, "Lista atualizada!", longDuration = false)
                 loadCategoriesAndResetStreams()
             }.onFailure { err ->
-                Toast.makeText(this@MainActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
+                AppToast.show(this@MainActivity, "Erro: ${err.message}", longDuration = true)
             }
         }
     }
@@ -1992,6 +1988,8 @@ class MainActivity : AppCompatActivity() {
             }
             binding.btnMobileCategory.text = "Categoria: ${selectedCategoryName} ▾"
             categoryAdapter.submit(cats, selectedCategoryId)
+            refreshMobileCategoryChips()
+            updateActiveCategoryHeader()
             if (matchedCat != null) {
                 val catIdx = cats.indexOfFirst { it.id == matchedCat.id }
                 if (catIdx >= 0) {
@@ -2007,10 +2005,77 @@ class MainActivity : AppCompatActivity() {
         return prefs.getParentalPin().isNotBlank() && !parentalUnlocked
     }
 
+    private fun updateActiveCategoryHeader() {
+        val tabLabel = when {
+            favoritesMode -> "★ Favoritos"
+            continueMode -> "▶ Continuar Assistindo"
+            guideMode -> "Guia TV"
+            currentType == StreamType.VOD -> "Filmes"
+            currentType == StreamType.SERIES -> "Séries"
+            else -> "TV Ao Vivo"
+        }
+        val catObj = currentCategories.firstOrNull { it.id == selectedCategoryId }
+        val cleanCat = selectedCategoryName
+            .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
+            .trim()
+            .ifBlank { selectedCategoryName }
+        val countSuffix = if (!favoritesMode && !continueMode && (catObj?.count ?: 0) > 0) "  •  ${catObj!!.count} itens" else ""
+        binding.tvActiveCategoryHeader.text = if (favoritesMode || continueMode) {
+            tabLabel
+        } else {
+            "$tabLabel  ›  $cleanCat$countSuffix"
+        }
+    }
+
+    private fun refreshMobileCategoryChips() {
+        val compactMobile = DeviceUtils.isCompactMobile(this)
+        if (!compactMobile || favoritesMode || continueMode || currentCategories.size <= 1) {
+            binding.mobileCategoryChipsScroll.visibility = View.GONE
+            return
+        }
+        binding.mobileCategoryChipsScroll.visibility = View.VISIBLE
+        val container = binding.mobileCategoryChipsContainer
+        container.removeAllViews()
+        val dp = resources.displayMetrics.density
+        val accent = ThemeUtils.accentColor(this)
+        val surface = ThemeUtils.surfaceColor(this)
+        val border = ThemeUtils.borderColor(this)
+        val primary = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary)
+        for (cat in currentCategories.take(18)) {
+            val cleanName = cat.name
+                .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
+                .trim()
+                .ifBlank { cat.name }
+            val isSel = cat.id == selectedCategoryId
+            val chip = android.widget.TextView(this).apply {
+                text = if (cat.isLocked) "🔒 $cleanName" else cleanName
+                textSize = 11f
+                setTypeface(null, android.graphics.Typeface.BOLD)
+                setTextColor(if (isSel) android.graphics.Color.WHITE else primary)
+                background = ThemeUtils.makePillDrawable(
+                    this@MainActivity,
+                    if (isSel) accent else surface,
+                    if (isSel) accent else border,
+                    14f
+                )
+                setPadding((12 * dp).toInt(), (4 * dp).toInt(), (12 * dp).toInt(), (4 * dp).toInt())
+                gravity = android.view.Gravity.CENTER
+                setOnClickListener { selectCategory(cat) }
+            }
+            val lp = android.widget.LinearLayout.LayoutParams(
+                android.view.ViewGroup.LayoutParams.WRAP_CONTENT,
+                (28 * dp).toInt()
+            ).apply { marginEnd = (6 * dp).toInt() }
+            container.addView(chip, lp)
+        }
+    }
+
     private fun resetAndLoadStreams(focusStreamId: String? = null) {
+        val myGen = ++streamsLoadGen
         currentOffset = 0
         endReached = false
         isLoadingPage = true
+        updateActiveCategoryHeader()
         val initialLimit = if (!focusStreamId.isNullOrBlank() && currentType == StreamType.LIVE) 500 else pageSize
 
         lifecycleScope.launch {
@@ -2023,19 +2088,39 @@ class MainActivity : AppCompatActivity() {
                     db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), initialLimit, 0, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates(), qualityFilter = prefs.getLiveQualityFilter())
                 }
             }
+            if (myGen != streamsLoadGen) return@launch
             if (!focusStreamId.isNullOrBlank()) {
                 fsExitedAtMs = android.os.SystemClock.elapsedRealtime()
             }
             if (isPosterGridMode()) {
                 val progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
+                if (myGen != streamsLoadGen) return@launch
                 posterGridAdapter.setWatchProgress(progressMap)
                 posterGridAdapter.replaceAll(page)
+                binding.rvStreams.scrollToPosition(0)
             } else if (guideMode) {
                 timelineEpgAdapter.replaceAll(page)
+                binding.rvStreams.scrollToPosition(0)
             } else {
                 channelGuideAdapter.replaceAll(page)
             }
-            binding.tvEmpty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
+            if (page.isEmpty() && !favoritesMode && !continueMode && searchQuery.isBlank() &&
+                selectedCategoryId == "ALL" && currentType == StreamType.VOD && !autoSyncedVodOnce
+            ) {
+                val vodTotal = withContext(Dispatchers.IO) { db.getStreamCount(StreamType.VOD) }
+                if (vodTotal == 0) {
+                    autoSyncedVodOnce = true
+                    binding.tvEmpty.text = "Sincronizando catálogo de filmes..."
+                    binding.tvEmpty.visibility = View.VISIBLE
+                    runSync()
+                } else {
+                    binding.tvEmpty.text = "Nenhum item encontrado."
+                    binding.tvEmpty.visibility = View.VISIBLE
+                }
+            } else {
+                binding.tvEmpty.text = "Nenhum item encontrado."
+                binding.tvEmpty.visibility = if (page.isEmpty()) View.VISIBLE else View.GONE
+            }
             currentOffset = page.size
             endReached = continueMode || (globalSearchMode && searchQuery.isNotBlank()) || page.size < initialLimit
             isLoadingPage = false
@@ -2175,7 +2260,7 @@ class MainActivity : AppCompatActivity() {
             promptLiveImdbManualSearch(ch, "")
             return
         }
-        Toast.makeText(this, "Buscando info no IMDb para \"$queryTitle\"...", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@MainActivity, "Buscando info no IMDb para \"$queryTitle\"...", longDuration = false)
         lifecycleScope.launch(Dispatchers.IO) {
             val client = (application as StreamXApp).okHttpClient
             val info = com.streamx.lite.data.LiveProgramInfoFetcher.fetch(
@@ -2295,7 +2380,7 @@ class MainActivity : AppCompatActivity() {
                         db.getAllLiveStreamsForFamily(fam, shouldHideBlocked())
                     }
                     if (matches.isEmpty()) {
-                        Toast.makeText(this@MainActivity, "Nenhuma filial da $net encontrada na sua lista.", Toast.LENGTH_SHORT).show()
+                        AppToast.show(this@MainActivity, "Nenhuma filial da $net encontrada na sua lista.", longDuration = false)
                         return@launch
                     }
                     val curId = prefs.getPreferredAffiliateId(fam)
@@ -2310,11 +2395,11 @@ class MainActivity : AppCompatActivity() {
                         .setItems(choices.toTypedArray()) { _, which ->
                             if (which == 0) {
                                 prefs.clearPreferredAffiliate(fam)
-                                Toast.makeText(this@MainActivity, "Todas as filiais da $net visíveis.", Toast.LENGTH_SHORT).show()
+                                AppToast.show(this@MainActivity, "Todas as filiais da $net visíveis.", longDuration = false)
                             } else {
                                 val chosen = matches.getOrNull(which - 1) ?: return@setItems
                                 prefs.setPreferredAffiliate(fam, chosen.streamId, chosen.name)
-                                Toast.makeText(this@MainActivity, "Exibindo apenas '${chosen.name}' para $net.", Toast.LENGTH_LONG).show()
+                                AppToast.show(this@MainActivity, "Exibindo apenas '${chosen.name}' para $net.", longDuration = true)
                             }
                             resetAndLoadStreams(focusStreamId = previewChannel?.streamId)
                             onUpdated?.invoke()
@@ -2433,7 +2518,7 @@ class MainActivity : AppCompatActivity() {
                 entries.add(
                     OptEntry("📍", "Mostrar todas as filiais ($netName)", "Voltar a exibir todas as afiliadas da rede na lista") {
                         prefs.clearPreferredAffiliate(famKey)
-                        Toast.makeText(this, "Todas as filiais da $netName agora estão visíveis.", Toast.LENGTH_SHORT).show()
+                        AppToast.show(this@MainActivity, "Todas as filiais da $netName agora estão visíveis.", longDuration = false)
                         resetAndLoadStreams(focusStreamId = ch.streamId)
                         if (isInstantFullscreen) hideFsOsd()
                     }
@@ -2442,7 +2527,7 @@ class MainActivity : AppCompatActivity() {
                 entries.add(
                     OptEntry("📍", "Deixar só esta filial ($netName)", "Ocultar as outras filiais da $netName no scroll de canais") {
                         prefs.setPreferredAffiliate(famKey, ch.streamId, ch.name)
-                        Toast.makeText(this, "Mantida apenas '${ch.name}' para $netName.", Toast.LENGTH_LONG).show()
+                        AppToast.show(this@MainActivity, "Mantida apenas '${ch.name}' para $netName.", longDuration = true)
                         resetAndLoadStreams(focusStreamId = ch.streamId)
                         if (isInstantFullscreen) hideFsOsd()
                     }
@@ -2609,7 +2694,7 @@ class MainActivity : AppCompatActivity() {
         val mp = miniPlayer
         val tracks = try { mp?.audioTracks } catch (_: Throwable) { null }
         if (tracks.isNullOrEmpty()) {
-            Toast.makeText(this, "Nenhuma faixa de áudio adicional disponível", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Nenhuma faixa de áudio adicional disponível", longDuration = false)
             if (isInstantFullscreen) hideFsOsd()
             return
         }
@@ -2624,7 +2709,7 @@ class MainActivity : AppCompatActivity() {
                 val chosen = tracks.getOrNull(idx) ?: return@setItems
                 try {
                     mp?.setAudioTrack(chosen.id)
-                    Toast.makeText(this, "Áudio: ${chosen.name ?: chosen.id}", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Áudio: ${chosen.name ?: chosen.id}", longDuration = false)
                 } catch (_: Throwable) {
                 }
             }
@@ -2637,7 +2722,7 @@ class MainActivity : AppCompatActivity() {
         val mp = miniPlayer
         val tracks = try { mp?.spuTracks } catch (_: Throwable) { null }
         if (tracks.isNullOrEmpty()) {
-            Toast.makeText(this, "Nenhuma legenda disponível neste canal", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@MainActivity, "Nenhuma legenda disponível neste canal", longDuration = false)
             if (isInstantFullscreen) hideFsOsd()
             return
         }
@@ -2652,7 +2737,7 @@ class MainActivity : AppCompatActivity() {
                 val chosen = tracks.getOrNull(idx) ?: return@setItems
                 try {
                     mp?.setSpuTrack(chosen.id)
-                    Toast.makeText(this, "Legenda: ${chosen.name ?: chosen.id}", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Legenda: ${chosen.name ?: chosen.id}", longDuration = false)
                 } catch (_: Throwable) {
                 }
             }
@@ -2680,7 +2765,7 @@ class MainActivity : AppCompatActivity() {
                 try {
                     mp.videoScale = scales[idx]
                     mp.updateVideoSurfaces()
-                    Toast.makeText(this, "Proporção: ${labels[idx]}", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@MainActivity, "Proporção: ${labels[idx]}", longDuration = false)
                 } catch (_: Throwable) {
                 }
             }
@@ -2903,7 +2988,7 @@ class MainActivity : AppCompatActivity() {
                         lifecycleScope.launch(Dispatchers.IO) {
                             val nowFav = db.toggleFavorite(picked.streamId, picked.type)
                             withContext(Dispatchers.Main) {
-                                Toast.makeText(this@MainActivity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", Toast.LENGTH_SHORT).show()
+                                AppToast.show(this@MainActivity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", longDuration = false)
                             }
                         }
                     }
@@ -2987,6 +3072,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeHudHelper.handleKeyEvent(this, event)) return true
         if (isInstantFullscreen && event.action == KeyEvent.ACTION_UP &&
             (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER) &&
             suppressNextCenterUp

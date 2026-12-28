@@ -75,7 +75,9 @@ class CategoryAdapter(
         } else {
             holder.binding.tvCategoryCount.visibility = View.GONE
         }
-        holder.binding.root.isSelected = item.id == selectedId
+        val isSel = item.id == selectedId
+        holder.binding.root.isSelected = isSel
+        holder.binding.viewCatAccentBar.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
         holder.binding.root.setOnClickListener {
             onSelect(item)
         }

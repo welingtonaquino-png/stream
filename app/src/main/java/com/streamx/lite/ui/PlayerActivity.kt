@@ -276,9 +276,7 @@ class PlayerActivity : AppCompatActivity() {
             val c = prefs.getCredentials() ?: return@setOnClickListener
             val item = StreamItem(currentStreamId, binding.tvPlayerTitle.text.toString(), StreamType.LIVE, categoryId, "", "ts")
             val ok = (application as StreamXApp).scheduleProgramReminder(item, prog, c)
-            Toast.makeText(
-                this,
-                if (ok) "⏰ Lembrete agendado: ${prog.title} (${prog.startLabel})" else "Este programa já começou.",
+            AppToast.show(this@PlayerActivity, if (ok) "⏰ Lembrete agendado: ${prog.title} (${prog.startLabel})" else "Este programa já começou.",
                 Toast.LENGTH_LONG
             ).show()
         }
@@ -585,6 +583,7 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (VolumeHudHelper.handleKeyEvent(this, event)) return true
         if (event.action == KeyEvent.ACTION_DOWN) {
             val drawerOpen = binding.drawerPanel.visibility == View.VISIBLE
             val epDrawerOpen = binding.episodeDrawerPanel.visibility == View.VISIBLE
@@ -949,7 +948,7 @@ class PlayerActivity : AppCompatActivity() {
                         prefs.setVodAudioOutputMode(nextMode)
                         val lbl = vodAudioModeLabel(nextMode)
                         showHudBadge("Saída: $lbl")
-                        Toast.makeText(this, "Recarregando com: $lbl", Toast.LENGTH_SHORT).show()
+                        AppToast.show(this@PlayerActivity, "Recarregando com: $lbl", longDuration = false)
                         reloadPlayerAtCurrentPosition()
                     }
                     which == levelerIdx -> {
@@ -990,7 +989,7 @@ class PlayerActivity : AppCompatActivity() {
             promptManualOnlineSubtitleSearch("")
             return
         }
-        Toast.makeText(this, "Buscando legendas PT-BR para \"$searchTitle\"...", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@PlayerActivity, "Buscando legendas PT-BR para \"$searchTitle\"...", longDuration = false)
         lifecycleScope.launch(Dispatchers.IO) {
             val client = (application as StreamXApp).okHttpClient
             val (cleaned, list) = com.streamx.lite.data.OnlineSubtitleSearcher.search(
@@ -1042,13 +1041,13 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun applyOnlineSubtitle(item: com.streamx.lite.data.OnlineSubtitleItem) {
-        Toast.makeText(this, "Baixando legenda...", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@PlayerActivity, "Baixando legenda...", longDuration = false)
         lifecycleScope.launch(Dispatchers.IO) {
             val client = (application as StreamXApp).okHttpClient
             val file = com.streamx.lite.data.OnlineSubtitleSearcher.downloadToCache(this@PlayerActivity, client, item)
             withContext(Dispatchers.Main) {
                 if (file == null) {
-                    Toast.makeText(this@PlayerActivity, "Falha ao baixar a legenda. Tente outra opção.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@PlayerActivity, "Falha ao baixar a legenda. Tente outra opção.", longDuration = false)
                     return@withContext
                 }
                 val ok = try {
@@ -1058,9 +1057,9 @@ class PlayerActivity : AppCompatActivity() {
                 }
                 if (ok) {
                     showHudBadge("Legenda aplicada ✓")
-                    Toast.makeText(this@PlayerActivity, "Legenda aplicada! Se precisar, ajuste a sincronia em Legendas.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@PlayerActivity, "Legenda aplicada! Se precisar, ajuste a sincronia em Legendas.", longDuration = false)
                 } else {
-                    Toast.makeText(this@PlayerActivity, "Não foi possível carregar o arquivo .srt.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@PlayerActivity, "Não foi possível carregar o arquivo .srt.", longDuration = false)
                 }
             }
         }
@@ -1124,7 +1123,7 @@ class PlayerActivity : AppCompatActivity() {
             val ids = prefs.getRecentLiveChannelIds()
             val list = withContext(Dispatchers.IO) { db.getLiveStreamsByIds(ids) }
             if (list.isEmpty()) {
-                Toast.makeText(this@PlayerActivity, "Nenhum canal recente.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@PlayerActivity, "Nenhum canal recente.", longDuration = false)
                 return@launch
             }
             val names = list.mapIndexed { i, c -> "${i + 1}. ${c.name}" }.toTypedArray()
@@ -1172,11 +1171,7 @@ class PlayerActivity : AppCompatActivity() {
                     lifecycleScope.launch(Dispatchers.IO) {
                         val nowFav = db.toggleFavorite(item.streamId, item.type)
                         withContext(Dispatchers.Main) {
-                            Toast.makeText(
-                                this@PlayerActivity,
-                                if (nowFav) "★ ${item.name} nos favoritos" else "☆ ${item.name} removido dos favoritos",
-                                Toast.LENGTH_SHORT
-                            ).show()
+                            AppToast.show(this@PlayerActivity, if (nowFav) "★ ${item.name} nos favoritos" else "☆ ${item.name} removido dos favoritos", longDuration = false)
                             if (item.streamId == currentStreamId) {
                                 binding.btnFavPlayer.text = if (nowFav) "★" else "☆"
                             }
@@ -1215,11 +1210,7 @@ class PlayerActivity : AppCompatActivity() {
             val nowFav = db.toggleFavorite(targetId, streamType)
             withContext(Dispatchers.Main) {
                 binding.btnFavPlayer.text = if (nowFav) "★" else "☆"
-                Toast.makeText(
-                    this@PlayerActivity,
-                    if (nowFav) "Adicionado aos favoritos" else "Removido dos favoritos",
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppToast.show(this@PlayerActivity, if (nowFav) "Adicionado aos favoritos" else "Removido dos favoritos", longDuration = false)
             }
         }
     }
@@ -1310,11 +1301,7 @@ class PlayerActivity : AppCompatActivity() {
         triedFallback = !triedFallback
         val nowHls = isCurrentlyUsingHls()
         updateProtocolButton()
-        Toast.makeText(
-            this,
-            if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS...",
-            Toast.LENGTH_SHORT
-        ).show()
+        AppToast.show(this@PlayerActivity, if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS...", longDuration = false)
         playUrlInVlc(activeUrl())
         showOverlayTemporarily()
     }
@@ -1322,7 +1309,7 @@ class PlayerActivity : AppCompatActivity() {
     private fun recallPreviousChannel() {
         val prevId = prefs.getPrevLiveChannelId()
         if (prevId.isBlank() || prevId == currentStreamId) {
-            Toast.makeText(this, "Nenhum canal anterior registrado.", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@PlayerActivity, "Nenhum canal anterior registrado.", longDuration = false)
             return
         }
         lifecycleScope.launch {
@@ -1369,7 +1356,7 @@ class PlayerActivity : AppCompatActivity() {
             if (target != null) {
                 switchToLiveStream(target)
             } else {
-                Toast.makeText(this@PlayerActivity, "Canal $typed não encontrado.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@PlayerActivity, "Canal $typed não encontrado.", longDuration = false)
             }
         }
     }
@@ -1602,7 +1589,7 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.tvPlayerTitle.text = nextTitle
         updateNextEpisodeButton()
-        Toast.makeText(this, "Reproduzindo: $nextTitle", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@PlayerActivity, "Reproduzindo: $nextTitle", longDuration = false)
         playUrlInVlc(primaryUrl)
         showOverlayTemporarily()
     }
@@ -1755,11 +1742,7 @@ class PlayerActivity : AppCompatActivity() {
                         val resumeTarget = pendingResumePosMs
                         pendingResumePosMs = 0L
                         mp.setTime(resumeTarget)
-                        Toast.makeText(
-                            this@PlayerActivity,
-                            "Retomando de ${formatTime(resumeTarget)}",
-                            Toast.LENGTH_SHORT
-                        ).show()
+                        AppToast.show(this@PlayerActivity, "Retomando de ${formatTime(resumeTarget)}", longDuration = false)
                     }
                 }
                 VlcMediaPlayer.Event.ESAdded -> runOnUiThread {
@@ -1868,11 +1851,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else {
             binding.tvReconnectStatus.visibility = View.GONE
-            Toast.makeText(
-                this@PlayerActivity,
-                "Erro ao reproduzir vídeo. Tente 'Externo'.",
-                Toast.LENGTH_LONG
-            ).show()
+            AppToast.show(this@PlayerActivity, "Erro ao reproduzir vídeo. Tente 'Externo'.", longDuration = true)
         }
     }
 
@@ -1900,7 +1879,7 @@ class PlayerActivity : AppCompatActivity() {
             }
         } else {
             binding.tvReconnectStatus.visibility = View.GONE
-            Toast.makeText(this, "Sinal indisponível. Tente 'TS/HLS' ou 'Externo'.", Toast.LENGTH_LONG).show()
+            AppToast.show(this@PlayerActivity, "Sinal indisponível. Tente 'TS/HLS' ou 'Externo'.", longDuration = true)
         }
     }
 
@@ -2081,7 +2060,7 @@ class PlayerActivity : AppCompatActivity() {
             }
             startActivity(Intent.createChooser(intent, "Abrir com player externo"))
         } catch (_: Exception) {
-            Toast.makeText(this, "Nenhum player externo encontrado.", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Nenhum player externo encontrado.", longDuration = false)
         }
     }
 
@@ -2090,11 +2069,11 @@ class PlayerActivity : AppCompatActivity() {
         if (locked) {
             hideOverlay()
             binding.btnUnlockOverlay.visibility = View.VISIBLE
-            Toast.makeText(this, "Tela bloqueada contra toques.", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@PlayerActivity, "Tela bloqueada contra toques.", longDuration = false)
         } else {
             binding.btnUnlockOverlay.visibility = View.GONE
             showOverlayTemporarily()
-            Toast.makeText(this, "Tela desbloqueada.", Toast.LENGTH_SHORT).show()
+            AppToast.show(this@PlayerActivity, "Tela desbloqueada.", longDuration = false)
         }
     }
 
@@ -2113,13 +2092,9 @@ class PlayerActivity : AppCompatActivity() {
             withContext(Dispatchers.Main) {
                 if (tempFile != null) {
                     val ok = mp.addSlave(IMedia.Slave.Type.Subtitle, Uri.fromFile(tempFile), true)
-                    Toast.makeText(
-                        this@PlayerActivity,
-                        if (ok) "Legenda externa carregada!" else "Não foi possível carregar a legenda.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    AppToast.show(this@PlayerActivity, if (ok) "Legenda externa carregada!" else "Não foi possível carregar a legenda.", longDuration = false)
                 } else {
-                    Toast.makeText(this@PlayerActivity, "Falha ao ler arquivo de legenda.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@PlayerActivity, "Falha ao ler arquivo de legenda.", longDuration = false)
                 }
             }
         }
@@ -2138,13 +2113,9 @@ class PlayerActivity : AppCompatActivity() {
                 val raw = input.text.toString().trim()
                 if (raw.startsWith("http://") || raw.startsWith("https://")) {
                     val ok = vlcPlayer?.addSlave(IMedia.Slave.Type.Subtitle, Uri.parse(raw), true) == true
-                    Toast.makeText(
-                        this,
-                        if (ok) "Legenda externa aplicada!" else "Não foi possível aplicar a legenda.",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    AppToast.show(this@PlayerActivity, if (ok) "Legenda externa aplicada!" else "Não foi possível aplicar a legenda.", longDuration = false)
                 } else {
-                    Toast.makeText(this, "URL inválida.", Toast.LENGTH_SHORT).show()
+                    AppToast.show(this@PlayerActivity, "URL inválida.", longDuration = false)
                 }
             }
             .setNegativeButton("Cancelar", null)
@@ -2204,7 +2175,7 @@ class PlayerActivity : AppCompatActivity() {
                 db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 120, 0)
             }.filter { it.streamId != currentStreamId }
             if (channels.isEmpty()) {
-                Toast.makeText(this@PlayerActivity, "Nenhum outro canal nesta categoria.", Toast.LENGTH_SHORT).show()
+                AppToast.show(this@PlayerActivity, "Nenhum outro canal nesta categoria.", longDuration = false)
                 return@launch
             }
             val names = channels.map { it.name }.toTypedArray()
@@ -2242,7 +2213,7 @@ class PlayerActivity : AppCompatActivity() {
         binding.tvSecondChannelName.text = ch.name
         binding.btnSecondSwapAudio.text = "🔇"
         binding.secondScreenContainer.visibility = View.VISIBLE
-        Toast.makeText(this, "Multi-Tela: ${ch.name} (mudo). Toque em 🔇 para alternar o áudio.", Toast.LENGTH_SHORT).show()
+        AppToast.show(this@PlayerActivity, "Multi-Tela: ${ch.name} (mudo). Toque em 🔇 para alternar o áudio.", longDuration = false)
     }
 
     private fun toggleMultiViewAudio() {

@@ -421,9 +421,9 @@
                 android:focusable="true"
                 android:max="1000"
                 android:paddingVertical="8dp"
-                android:progressDrawable="@drawable/seekbar_netflix_progress"
+                android:progressDrawable="@drawable/bg_seekbar_netflix"
                 android:splitTrack="false"
-                android:thumb="@drawable/seekbar_netflix_thumb" />
+                android:thumb="@drawable/thumb_seekbar_netflix" />
 
             <TextView
                 android:id="@+id/tvTotalTime"

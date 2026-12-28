@@ -161,7 +161,7 @@ class SeriesActivity : AppCompatActivity() {
                     binding.btnContinueSeries.post { binding.btnContinueSeries.requestFocus() }
                 }
             }.onFailure { err ->
-                Toast.makeText(this@SeriesActivity, "Erro: ${err.message}", Toast.LENGTH_LONG).show()
+                AppToast.show(this@SeriesActivity, "Erro: ${err.message}", longDuration = true)
                 finish()
             }
         }

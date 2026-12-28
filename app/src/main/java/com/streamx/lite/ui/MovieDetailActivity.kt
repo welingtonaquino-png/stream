@@ -49,6 +49,15 @@ class MovieDetailActivity : AppCompatActivity() {
         setContentView(binding.root)
 
         binding.movieDetailRoot.setBackgroundColor(ThemeUtils.bgColor(this))
+        binding.movieDetailScroll.setBackgroundColor(ThemeUtils.bgColor(this))
+        if (DeviceUtils.isCompactMobile(this)) {
+            val dp = resources.displayMetrics.density
+            binding.ivMoviePoster.layoutParams = binding.ivMoviePoster.layoutParams.apply {
+                width = (88 * dp).toInt()
+                height = (130 * dp).toInt()
+            }
+            binding.tvMovieTitle.textSize = 18f
+        }
 
         val app = application as StreamXApp
         prefs = PrefsManager(this)
@@ -80,11 +89,7 @@ class MovieDetailActivity : AppCompatActivity() {
                 val nowFav = withContext(Dispatchers.IO) { db.toggleFavorite(vodId, StreamType.VOD) }
                 isFav = nowFav
                 updateFavButton()
-                Toast.makeText(
-                    this@MovieDetailActivity,
-                    if (nowFav) "Adicionado aos Favoritos" else "Removido dos Favoritos",
-                    Toast.LENGTH_SHORT
-                ).show()
+                AppToast.show(this@MovieDetailActivity, if (nowFav) "Adicionado aos Favoritos" else "Removido dos Favoritos", longDuration = false)
             }
         }
 
