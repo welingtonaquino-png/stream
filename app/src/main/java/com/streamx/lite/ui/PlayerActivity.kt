@@ -328,9 +328,9 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun showOverlayTemporarily(focusTop: Boolean = false) {
         val wasHidden = binding.topOverlay.visibility != View.VISIBLE
-        binding.topOverlay.visibility = View.VISIBLE
+        MotionUtils.fadeSlideInTop(binding.topOverlay)
         if (streamType != StreamType.LIVE) {
-            binding.vodBottomBar.visibility = View.VISIBLE
+            MotionUtils.fadeSlideInBottom(binding.vodBottomBar)
             if (focusTop) {
                 binding.btnTracks.post { binding.btnTracks.requestFocus() }
             } else if (wasHidden || currentFocus == null || currentFocus?.id == binding.btnFavPlayer.id) {
@@ -352,19 +352,19 @@ class PlayerActivity : AppCompatActivity() {
     private fun hideOverlay() {
         overlayHideJob?.cancel()
         currentFocus?.clearFocus()
-        binding.topOverlay.visibility = View.GONE
-        binding.vodBottomBar.visibility = View.GONE
+        MotionUtils.fadeSlideOutTop(binding.topOverlay)
+        MotionUtils.fadeSlideOutBottom(binding.vodBottomBar)
         updateCornerClockVisibility()
     }
 
     private fun showHudBadge(text: String) {
         binding.tvNumberPad.text = text
-        binding.tvNumberPad.visibility = View.VISIBLE
+        MotionUtils.fadeInSoft(binding.tvNumberPad, 140L)
         numberInputJob?.cancel()
         numberInputJob = lifecycleScope.launch {
             delay(900)
             if (numberBuffer.isEmpty()) {
-                binding.tvNumberPad.visibility = View.GONE
+                MotionUtils.fadeOutSoft(binding.tvNumberPad, 200L)
             }
         }
     }
@@ -1068,7 +1068,7 @@ class PlayerActivity : AppCompatActivity() {
 
     private fun closeChannelDrawer() {
         (binding.rvQuickChannels.adapter as? QuickChannelAdapter)?.cancelPendingLoads()
-        binding.drawerPanel.visibility = View.GONE
+        MotionUtils.slideOutToLeft(binding.drawerPanel)
     }
 
     private fun toggleChannelDrawer() {
@@ -1079,7 +1079,7 @@ class PlayerActivity : AppCompatActivity() {
         val creds = prefs.getCredentials() ?: return
         val repo = XtreamRepository((application as StreamXApp).okHttpClient, db)
         hideOverlay()
-        binding.drawerPanel.visibility = View.VISIBLE
+        MotionUtils.slideInFromLeft(binding.drawerPanel)
 
         lifecycleScope.launch {
             val channels = withContext(Dispatchers.IO) {
@@ -1398,7 +1398,7 @@ class PlayerActivity : AppCompatActivity() {
                 }
             }
         )
-        binding.episodeDrawerPanel.visibility = View.VISIBLE
+        MotionUtils.slideInFromRight(binding.episodeDrawerPanel)
         binding.rvPlayerEpisodes.scrollToPosition(epIndex.coerceIn(0, (epIds.size - 1).coerceAtLeast(0)))
         binding.rvPlayerEpisodes.post {
             val vh = binding.rvPlayerEpisodes.findViewHolderForAdapterPosition(epIndex)
@@ -1411,8 +1411,9 @@ class PlayerActivity : AppCompatActivity() {
     }
 
     private fun closeEpisodesDrawer() {
-        binding.episodeDrawerPanel.visibility = View.GONE
-        showOverlayTemporarily(focusTop = false)
+        MotionUtils.slideOutToRight(binding.episodeDrawerPanel) {
+            showOverlayTemporarily(focusTop = false)
+        }
     }
 
     private class PlayerEpisodeDrawerAdapter(
@@ -1485,6 +1486,11 @@ class PlayerActivity : AppCompatActivity() {
     private fun playNextEpisode() {
         if (epIndex + 1 >= epIds.size) return
         playEpisodeAtIndex(epIndex + 1)
+    }
+
+    override fun finish() {
+        super.finish()
+        MotionUtils.applyCloseTransition(this)
     }
 
     override fun onStart() {

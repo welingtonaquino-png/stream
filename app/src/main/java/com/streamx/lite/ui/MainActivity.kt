@@ -612,6 +612,7 @@ class MainActivity : AppCompatActivity() {
         binding.liveQualityChipsBar.visibility = if (showQuality && !guideMode) View.VISIBLE else View.GONE
         syncLiveQualityChips(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
+        MotionUtils.fadeInSoft(binding.rvStreams, 170L, fromAlpha = 0.3f)
 
         if (gridMode) {
             releaseMiniPlayer()
@@ -1120,6 +1121,7 @@ class MainActivity : AppCompatActivity() {
         binding.btnQualityFilter.text = qualityFilterShortLabel(mode)
         syncLiveQualityChips(mode)
         Toast.makeText(this, "Filtro: ${qualityFilterShortLabel(mode)}", Toast.LENGTH_SHORT).show()
+        MotionUtils.fadeInSoft(binding.rvStreams, 160L, fromAlpha = 0.25f)
         resetAndLoadStreams()
     }
 

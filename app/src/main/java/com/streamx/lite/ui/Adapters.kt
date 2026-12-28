@@ -79,6 +79,10 @@ class CategoryAdapter(
         holder.binding.root.setOnClickListener {
             onSelect(item)
         }
+        MotionUtils.resetTransforms(holder.binding.root)
+        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            MotionUtils.animateFocusShift(v, hasFocus, shiftDp = 3f)
+        }
         holder.binding.root.setOnLongClickListener {
             onLongClick(item)
             true
@@ -477,7 +481,9 @@ class ChannelGuideAdapter(
             holder.binding.tvEpgNext.text = ""
         }
 
-        holder.binding.root.setOnFocusChangeListener { _, hasFocus ->
+        MotionUtils.resetTransforms(holder.binding.root)
+        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            MotionUtils.animateFocusShift(v, hasFocus, shiftDp = 4f)
             if (hasFocus) {
                 onFocusChannel(item, repo.getCachedEpg(item.streamId, item.name))
             }
@@ -650,6 +656,10 @@ class PosterGridAdapter(
             v.elevation = if (hasFocus) 10f else 0f
         }
 
+        MotionUtils.resetTransforms(holder.binding.root)
+        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            MotionUtils.animateFocusScale(v, hasFocus, scale = 1.07f, liftDp = 8f)
+        }
         holder.binding.root.setOnClickListener { onClick(item) }
         holder.binding.btnPosterFav.setOnClickListener {
             onToggleFavorite(item, holder.bindingAdapterPosition)
@@ -775,6 +785,10 @@ class EpisodeAdapter(
             holder.binding.ivEpThumb.setImageDrawable(monogram)
         }
 
+        MotionUtils.resetTransforms(holder.binding.root)
+        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            MotionUtils.animateFocusScale(v, hasFocus, scale = 1.025f, liftDp = 5f)
+        }
         holder.binding.root.setOnClickListener { onClick(ep, position) }
     }
 

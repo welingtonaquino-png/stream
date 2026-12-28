@@ -106,6 +106,9 @@ class SeriesActivity : AppCompatActivity() {
 
         binding.rvSeasons.layoutManager = LinearLayoutManager(this, LinearLayoutManager.HORIZONTAL, false)
         binding.rvEpisodes.layoutManager = LinearLayoutManager(this)
+        binding.rvEpisodes.setItemViewCacheSize(20)
+        binding.rvEpisodes.clipChildren = false
+        binding.rvEpisodes.clipToPadding = false
 
         epAdapter = EpisodeAdapter { ep, idx -> launchEpisode(ep, currentSeasonEpisodes, idx) }
         binding.rvEpisodes.adapter = epAdapter
@@ -210,6 +213,11 @@ class SeriesActivity : AppCompatActivity() {
             putExtra("ep_index", idx)
         }
         startActivity(i)
+    }
+
+    override fun finish() {
+        super.finish()
+        MotionUtils.applyCloseTransition(this)
     }
 
     override fun onResume() {
