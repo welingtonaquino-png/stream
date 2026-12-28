@@ -378,7 +378,9 @@ class ChannelGuideAdapter(
         holder.epgJob?.cancel()
         holder.logoJob?.cancel()
 
-        holder.binding.root.isSelected = item.streamId == activeStreamId
+        val isPlayingNow = item.streamId == activeStreamId
+        holder.binding.root.isSelected = isPlayingNow
+        holder.binding.dotLivePlaying.visibility = if (isPlayingNow && item.type == StreamType.LIVE) View.VISIBLE else View.GONE
         holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
         val (cleanName, qualityTag) = splitChannelQuality(item.name)
         holder.binding.tvName.text = cleanName
@@ -549,11 +551,17 @@ class PosterGridAdapter(
     private val scope: CoroutineScope,
     private val artworkResolver: ArtworkFallbackResolver,
     private val onClick: (StreamItem) -> Unit,
-    private val onToggleFavorite: (StreamItem, Int) -> Unit
+    private val onToggleFavorite: (StreamItem, Int) -> Unit,
+    private val onFocusItem: (StreamItem) -> Unit = {}
 ) : RecyclerView.Adapter<PosterGridAdapter.VH>() {
 
     private val items = ArrayList<StreamItem>()
     private var watchProgress: Map<String, Int> = emptyMap()
+    private var horizontalMode: Boolean = false
+
+    fun setHorizontalMode(enabled: Boolean) {
+        horizontalMode = enabled
+    }
 
     fun setWatchProgress(progressMap: Map<String, Int>) {
         watchProgress = progressMap
@@ -584,6 +592,12 @@ class PosterGridAdapter(
 
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemPosterBinding.inflate(LayoutInflater.from(parent.context), parent, false)
+        if (horizontalMode) {
+            val w = (132 * parent.resources.displayMetrics.density).toInt()
+            b.root.layoutParams = RecyclerView.LayoutParams(w, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+                marginEnd = (10 * parent.resources.displayMetrics.density).toInt()
+            }
+        }
         return VH(b)
     }
 
@@ -595,11 +609,16 @@ class PosterGridAdapter(
         holder.binding.btnPosterFav.text = if (item.isFavorite) "★" else "☆"
 
         val pct = watchProgress["${item.type}:${item.streamId}"] ?: 0
-        if (pct in 1..99) {
+        if (pct in 1..89) {
             holder.binding.progressPosterWatch.visibility = View.VISIBLE
             holder.binding.progressPosterWatch.progress = pct
+            holder.binding.tvPosterWatched.visibility = View.GONE
+        } else if (pct >= 90) {
+            holder.binding.progressPosterWatch.visibility = View.GONE
+            holder.binding.tvPosterWatched.visibility = View.VISIBLE
         } else {
             holder.binding.progressPosterWatch.visibility = View.GONE
+            holder.binding.tvPosterWatched.visibility = View.GONE
         }
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = true)
@@ -659,6 +678,7 @@ class PosterGridAdapter(
         MotionUtils.resetTransforms(holder.binding.root)
         holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
             MotionUtils.animateFocusScale(v, hasFocus, scale = 1.07f, liftDp = 8f)
+            if (hasFocus) onFocusItem(item)
         }
         holder.binding.root.setOnClickListener { onClick(item) }
         holder.binding.btnPosterFav.setOnClickListener {

@@ -186,8 +186,19 @@ class SeriesActivity : AppCompatActivity() {
         }
         val hasProgress = watchedIds.isNotEmpty() || (progressMap["${StreamType.SERIES}:${target.id}"] ?: 0) > 0
         val verb = if (hasProgress) "Continuar" else "Assistir"
+        val epPct = progressMap["${StreamType.SERIES}:${target.id}"] ?: 0
         binding.btnContinueSeries.text = "▶ $verb T${target.season} • E${String.format("%02d", target.episodeNum)}"
         binding.btnContinueSeries.visibility = View.VISIBLE
+        if (epPct > 0) {
+            binding.btnRestartSeries.visibility = View.VISIBLE
+            binding.btnRestartSeries.setOnClickListener {
+                val seasonEps = allEpisodes.filter { it.season == target.season }
+                val idx = seasonEps.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
+                launchEpisode(target, seasonEps, idx, startFromBeginning = true)
+            }
+        } else {
+            binding.btnRestartSeries.visibility = View.GONE
+        }
         binding.btnContinueSeries.setOnClickListener {
             val seasonEps = allEpisodes.filter { it.season == target.season }
             val idx = seasonEps.indexOfFirst { it.id == target.id }.coerceAtLeast(0)
@@ -195,7 +206,7 @@ class SeriesActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchEpisode(ep: EpisodeItem, seasonEpisodes: List<EpisodeItem>, idx: Int) {
+    private fun launchEpisode(ep: EpisodeItem, seasonEpisodes: List<EpisodeItem>, idx: Int, startFromBeginning: Boolean = false) {
         val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
         val ids = ArrayList(seasonEpisodes.map { it.id })
         val titles = ArrayList(seasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
@@ -211,8 +222,11 @@ class SeriesActivity : AppCompatActivity() {
             putStringArrayListExtra("ep_titles", titles)
             putStringArrayListExtra("ep_exts", exts)
             putExtra("ep_index", idx)
+            putExtra("plot", ep.plot.ifBlank { binding.tvSeriesPlot.text?.toString().orEmpty() })
+            putExtra("start_from_beginning", startFromBeginning)
         }
         startActivity(i)
+        MotionUtils.applyOpenTransition(this)
     }
 
     override fun finish() {

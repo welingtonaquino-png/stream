@@ -15,10 +15,12 @@ object ThemeUtils {
     const val THEME_SKY = 0
     const val THEME_AMOLED = 1
     const val THEME_CINEMA = 2
+    const val THEME_CINEMA_DARK = 3
 
     fun themeName(mode: Int): String = when (mode) {
         THEME_AMOLED -> "AMOLED Preto Puro"
         THEME_CINEMA -> "Cinema Vermelho"
+        THEME_CINEMA_DARK -> "Cinema Dark (Grafite)"
         else -> "Azul Sky (Padrão)"
     }
 
@@ -47,48 +49,56 @@ object ThemeUtils {
     fun bgColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#000000")
         THEME_CINEMA -> Color.parseColor("#0D070A")
+        THEME_CINEMA_DARK -> Color.parseColor("#090B10")
         else -> Color.parseColor("#070C17")
     }
 
     fun headerColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#050505")
         THEME_CINEMA -> Color.parseColor("#180C10")
+        THEME_CINEMA_DARK -> Color.parseColor("#10131C")
         else -> Color.parseColor("#0C1426")
     }
 
     fun sidebarColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#070707")
         THEME_CINEMA -> Color.parseColor("#140A0E")
+        THEME_CINEMA_DARK -> Color.parseColor("#0D1018")
         else -> Color.parseColor("#0D1629")
     }
 
     fun surfaceColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#121212")
         THEME_CINEMA -> Color.parseColor("#241118")
+        THEME_CINEMA_DARK -> Color.parseColor("#171C28")
         else -> Color.parseColor("#131F38")
     }
 
     fun accentColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#E5E7EB") // Pure dark neutral silver-white (no blue!)
         THEME_CINEMA -> Color.parseColor("#EF4444")
+        THEME_CINEMA_DARK -> Color.parseColor("#E50914")
         else -> Color.parseColor("#00A8FF")
     }
 
     fun accentFillColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#2E2E2E") // Dark graphite selected fill
         THEME_CINEMA -> Color.parseColor("#B91C1C")
+        THEME_CINEMA_DARK -> Color.parseColor("#B91C1C")
         else -> Color.parseColor("#0088CC")
     }
 
     fun borderColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#2A2A2A")
         THEME_CINEMA -> Color.parseColor("#47202E")
+        THEME_CINEMA_DARK -> Color.parseColor("#262D3D")
         else -> Color.parseColor("#1E2D4A")
     }
 
     fun osdColor(context: Context): Int = when (PrefsManager(context).getAppTheme()) {
         THEME_AMOLED -> Color.parseColor("#E0000000")
         THEME_CINEMA -> Color.parseColor("#E012070B")
+        THEME_CINEMA_DARK -> Color.parseColor("#CC090B10")
         else -> Color.parseColor("#DC091326")
     }
 

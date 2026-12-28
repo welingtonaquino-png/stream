@@ -4,8 +4,8 @@ plugins {
 }
 
 val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.4.0"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 540
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.5.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 550
 
 android {
     namespace = "com.streamx.lite"

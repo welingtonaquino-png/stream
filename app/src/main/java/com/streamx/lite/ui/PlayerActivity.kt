@@ -112,6 +112,12 @@ class PlayerActivity : AppCompatActivity() {
     private var skipIntroAutoDismissed: Boolean = false
     private var skipIntroStage: Int = 0
     private var skipIntroHideJob: Job? = null
+    private var contentPlot: String = ""
+    private var startFromBeginning: Boolean = false
+    private var pauseInfoJob: Job? = null
+    private var lastBackPressMs: Long = 0L
+    private var aspectModeIdx: Int = 0
+    private val aspectModes = arrayOf("Padrão" to null, "16:9" to "16:9", "Preencher (Zoom)" to "FILL", "4:3" to "4:3")
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -136,6 +142,8 @@ class PlayerActivity : AppCompatActivity() {
         currentStreamId = intent.getStringExtra("stream_id").orEmpty()
         seriesId = intent.getStringExtra("series_id").orEmpty()
         streamType = intent.getStringExtra("stream_type").orEmpty()
+        contentPlot = intent.getStringExtra("plot").orEmpty()
+        startFromBeginning = intent.getBooleanExtra("start_from_beginning", false)
         categoryId = intent.getStringExtra("category_id") ?: "ALL"
         categoryName = intent.getStringExtra("category_name") ?: "Todos"
 
@@ -176,7 +184,47 @@ class PlayerActivity : AppCompatActivity() {
         binding.btnSecondSwapAudio.setOnClickListener { toggleMultiViewAudio() }
         binding.btnSecondClose.setOnClickListener { closeMultiView() }
         binding.btnLockScreen.setOnClickListener { setTouchLocked(true) }
-        binding.btnMoreOptions.setOnClickListener { showMoreOptionsDialog() }
+        binding.btnMoreOptions.setOnClickListener { togglePlayerOptionsDrawer() }
+        binding.btnCloseOptDrawer.setOnClickListener { closePlayerOptionsDrawer() }
+        binding.optNightMode.setOnClickListener {
+            val next = if (prefs.getAudioLevelerMode() == 3) 1 else 3
+            prefs.setAudioLevelerMode(next)
+            applyAudioLimiter()
+            refreshPlayerOptionsLabels()
+            showHudBadge(if (next == 3) "🌙 Modo Noturno Ativado" else "Modo Noturno Desligado")
+        }
+        binding.optAspectRatio.setOnClickListener {
+            aspectModeIdx = (aspectModeIdx + 1) % aspectModes.size
+            val (label, ratio) = aspectModes[aspectModeIdx]
+            val mp = vlcPlayer
+            if (mp != null) {
+                if (ratio == "FILL") {
+                    mp.aspectRatio = null
+                    mp.scale = 1.25f
+                } else {
+                    mp.scale = 0f
+                    mp.aspectRatio = ratio
+                }
+            }
+            refreshPlayerOptionsLabels()
+            showHudBadge("Proporção: $label")
+        }
+        binding.optAudioTracks.setOnClickListener {
+            closePlayerOptionsDrawer()
+            binding.btnTracks.performClick()
+        }
+        binding.optSubtitles.setOnClickListener {
+            closePlayerOptionsDrawer()
+            binding.btnSubtitles.performClick()
+        }
+        binding.optLockTouch.setOnClickListener {
+            closePlayerOptionsDrawer()
+            binding.btnLockScreen.performClick()
+        }
+        binding.optAllMore.setOnClickListener {
+            closePlayerOptionsDrawer()
+            showMoreOptionsDialog()
+        }
         binding.btnUnlockOverlay.setOnClickListener { setTouchLocked(false) }
         binding.btnSpeed.setOnClickListener {
             speedIdx = (speedIdx + 1) % speedSteps.size
@@ -196,6 +244,7 @@ class PlayerActivity : AppCompatActivity() {
             val jumpMs = if (skipIntroStage == 0) 95_000L else 30_000L
             val target = (mp.time.coerceAtLeast(0L) + jumpMs).coerceAtMost((dur - 5_000L).coerceAtLeast(0L))
             scrubCommitJob?.cancel()
+        pauseInfoJob?.cancel()
         skipIntroHideJob?.cancel()
             scrubPendingTargetMs = -1L
             userSeekingVod = false
@@ -401,7 +450,13 @@ class PlayerActivity : AppCompatActivity() {
             override fun onDoubleTap(e: MotionEvent): Boolean {
                 if (streamType == StreamType.LIVE) return false
                 val w = binding.root.width.coerceAtLeast(1)
-                if (e.x < w / 2f) queueNetflixSeek(-1) else queueNetflixSeek(1)
+                if (e.x < w / 2f) {
+                    queueNetflixSeek(-1)
+                    showHudBadge("⏪ -10s")
+                } else {
+                    queueNetflixSeek(1)
+                    showHudBadge("+10s ⏩")
+                }
                 return true
             }
 
@@ -533,8 +588,13 @@ class PlayerActivity : AppCompatActivity() {
         if (event.action == KeyEvent.ACTION_DOWN) {
             val drawerOpen = binding.drawerPanel.visibility == View.VISIBLE
             val epDrawerOpen = binding.episodeDrawerPanel.visibility == View.VISIBLE
+            val optDrawerOpen = binding.playerOptionsDrawerPanel.visibility == View.VISIBLE
 
             if (event.keyCode == KeyEvent.KEYCODE_BACK) {
+                if (optDrawerOpen) {
+                    closePlayerOptionsDrawer()
+                    return true
+                }
                 if (epDrawerOpen) {
                     closeEpisodesDrawer()
                     return true
@@ -543,9 +603,21 @@ class PlayerActivity : AppCompatActivity() {
                     closeChannelDrawer()
                     return true
                 }
+                if (binding.pauseInfoOverlay.visibility == View.VISIBLE) {
+                    hidePauseInfoOverlay()
+                    return true
+                }
                 if (binding.topOverlay.visibility == View.VISIBLE) {
                     hideOverlay()
                     return true
+                }
+                if (streamType != StreamType.LIVE) {
+                    val now = android.os.SystemClock.elapsedRealtime()
+                    if (now - lastBackPressMs > 2200L) {
+                        lastBackPressMs = now
+                        showHudBadge("Aperte Voltar novamente para sair")
+                        return true
+                    }
                 }
             }
 
@@ -622,7 +694,7 @@ class PlayerActivity : AppCompatActivity() {
                         return true
                     }
                 }
-            } else if (streamType != StreamType.LIVE && !epDrawerOpen) {
+            } else if (streamType != StreamType.LIVE && !epDrawerOpen && !optDrawerOpen) {
                 val overlayFocused = isOverlayFocused()
                 val curId = currentFocus?.id
                 val directScrubFocus = !overlayFocused ||
@@ -1357,16 +1429,68 @@ class PlayerActivity : AppCompatActivity() {
         if (nextEpCountdownJob?.isActive == true || nextEpCountdownDismissed) return
         if (streamType != StreamType.SERIES || epIndex < 0 || epIndex + 1 >= epIds.size) return
         val nextTitle = epTitles.getOrNull(epIndex + 1) ?: "Próximo episódio"
-        binding.nextEpisodeCard.visibility = View.VISIBLE
-        binding.btnNextEpNow.requestFocus()
+        val totalSec = 30
+        binding.progressNextEp.max = totalSec
+        binding.progressNextEp.progress = totalSec
+        MotionUtils.fadeSlideInBottom(binding.nextEpisodeCard, 220L)
+        binding.btnNextEpNow.post { binding.btnNextEpNow.requestFocus() }
         nextEpCountdownJob = lifecycleScope.launch {
-            for (sec in 10 downTo 1) {
-                binding.tvNextEpCountdown.text = "Próximo: $nextTitle em ${sec}s"
+            for (sec in totalSec downTo 1) {
+                binding.tvNextEpCountdown.text = "$nextTitle  •  em ${sec}s"
+                binding.progressNextEp.progress = sec
                 delay(1000)
             }
-            binding.nextEpisodeCard.visibility = View.GONE
+            MotionUtils.fadeSlideOutBottom(binding.nextEpisodeCard, 180L)
             playNextEpisode()
         }
+    }
+
+    private fun refreshPlayerOptionsLabels() {
+        val nightOn = prefs.getAudioLevelerMode() == 3
+        binding.optNightMode.text = if (nightOn) "🌙 Modo Noturno (Voz): Ligado" else "🌙 Modo Noturno (Voz): Desligado"
+        binding.optAspectRatio.text = "📐 Proporção: ${aspectModes[aspectModeIdx].first}"
+    }
+
+    private fun togglePlayerOptionsDrawer() {
+        if (binding.playerOptionsDrawerPanel.visibility == View.VISIBLE) {
+            closePlayerOptionsDrawer()
+        } else {
+            hideOverlay()
+            hidePauseInfoOverlay()
+            refreshPlayerOptionsLabels()
+            MotionUtils.slideInFromRight(binding.playerOptionsDrawerPanel)
+            binding.optNightMode.post { binding.optNightMode.requestFocus() }
+        }
+    }
+
+    private fun closePlayerOptionsDrawer() {
+        MotionUtils.slideOutToRight(binding.playerOptionsDrawerPanel) {
+            showOverlayTemporarily(focusTop = false)
+        }
+    }
+
+    private fun schedulePauseInfoOverlay() {
+        if (streamType == StreamType.LIVE) return
+        pauseInfoJob?.cancel()
+        pauseInfoJob = lifecycleScope.launch {
+            delay(3000L)
+            val mp = vlcPlayer
+            val drawersClosed = binding.episodeDrawerPanel.visibility != View.VISIBLE &&
+                binding.playerOptionsDrawerPanel.visibility != View.VISIBLE &&
+                binding.drawerPanel.visibility != View.VISIBLE
+            if (mp != null && !mp.isPlaying && drawersClosed) {
+                binding.tvPauseTitle.text = binding.tvPlayerTitle.text
+                binding.tvPausePlot.text = contentPlot
+                binding.tvPausePlot.visibility = if (contentPlot.isNotBlank()) View.VISIBLE else View.GONE
+                MotionUtils.fadeInSoft(binding.pauseInfoOverlay, 260L)
+            }
+        }
+    }
+
+    private fun hidePauseInfoOverlay() {
+        pauseInfoJob?.cancel()
+        pauseInfoJob = null
+        MotionUtils.fadeOutSoft(binding.pauseInfoOverlay, 160L)
     }
 
     private fun cancelNextEpisodeCountdown(dismissed: Boolean = false) {
@@ -1605,6 +1729,8 @@ class PlayerActivity : AppCompatActivity() {
                     if (vlcPlayer !== mp) return@runOnUiThread
                     reconnectAttempts = 0
                     binding.tvReconnectStatus.visibility = View.GONE
+                    MotionUtils.fadeOutSoft(binding.bufferingOverlay, 160L)
+                    hidePauseInfoOverlay()
                     updatePlayPauseIcons(true)
                     val ensureAudio: () -> Unit = {
                         try {
@@ -1652,15 +1778,22 @@ class PlayerActivity : AppCompatActivity() {
                     }
                 }
                 VlcMediaPlayer.Event.Paused -> runOnUiThread {
-                    if (vlcPlayer === mp) updatePlayPauseIcons(false)
+                    if (vlcPlayer === mp) {
+                        updatePlayPauseIcons(false)
+                        schedulePauseInfoOverlay()
+                    }
                 }
                 VlcMediaPlayer.Event.Buffering -> runOnUiThread {
                     if (vlcPlayer !== mp) return@runOnUiThread
-                    if (event.buffering >= 99f) {
+                    val pct = event.buffering.toInt().coerceIn(0, 100)
+                    if (pct >= 99) {
                         binding.tvReconnectStatus.visibility = View.GONE
-                    } else if (binding.tvReconnectStatus.visibility != View.VISIBLE) {
-                        binding.tvReconnectStatus.text = "Carregando ${event.buffering.toInt()}%..."
-                        binding.tvReconnectStatus.visibility = View.VISIBLE
+                        MotionUtils.fadeOutSoft(binding.bufferingOverlay, 160L)
+                    } else {
+                        binding.tvBufferingPct.text = "Carregando ${pct}%"
+                        if (binding.bufferingOverlay.visibility != View.VISIBLE) {
+                            MotionUtils.fadeInSoft(binding.bufferingOverlay, 160L)
+                        }
                     }
                 }
                 VlcMediaPlayer.Event.EndReached -> runOnUiThread {
@@ -1697,7 +1830,7 @@ class PlayerActivity : AppCompatActivity() {
 
         if (!isLive && currentStreamId.isNotBlank()) {
             lifecycleScope.launch {
-                val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(currentStreamId, streamType) }
+                val savedPos = if (startFromBeginning) 0L else withContext(Dispatchers.IO) { db.getWatchPosition(currentStreamId, streamType) }
                 pendingResumePosMs = savedPos
                 playUrlInVlc(activeUrl())
                 startVodProgressUpdater()
@@ -1808,6 +1941,16 @@ class PlayerActivity : AppCompatActivity() {
                     if (dur > 0L) {
                         val rem = (dur - pos).coerceAtLeast(0L)
                         binding.tvTotalTime.text = "-${formatTime(rem)}"
+                        val rate = mp.rate.coerceAtLeast(0.5f)
+                        val realRemMs = (rem / rate).toLong()
+                        val endCal = java.util.Calendar.getInstance().apply {
+                            timeInMillis = System.currentTimeMillis() + realRemMs
+                        }
+                        binding.tvEndsAt.text = String.format(
+                            "Termina às %02d:%02d",
+                            endCal.get(java.util.Calendar.HOUR_OF_DAY),
+                            endCal.get(java.util.Calendar.MINUTE)
+                        )
                         binding.seekVod.progress = ((pos * 1000L) / dur).toInt().coerceIn(0, 1000)
                         if (skipIntroStage == 0) {
                             if (pos < 5_000L) {
@@ -1826,7 +1969,7 @@ class PlayerActivity : AppCompatActivity() {
                             }
                         }
                         if (streamType == StreamType.SERIES && epIndex >= 0 && epIndex + 1 < epIds.size &&
-                            dur > 60_000L && rem in 1L..12_000L
+                            dur > 90_000L && rem in 1L..30_000L
                         ) {
                             startNextEpisodeCountdown()
                         }

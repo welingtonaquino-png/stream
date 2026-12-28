@@ -54,6 +54,22 @@
             android:textColor="@color/star_gold"
             android:textSize="16sp" />
 
+        <TextView
+            android:id="@+id/tvPosterWatched"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:layout_gravity="bottom|start"
+            android:layout_marginStart="5dp"
+            android:layout_marginBottom="8dp"
+            android:background="@drawable/bg_watched_pill"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="1dp"
+            android:text="✓ Assistido"
+            android:textColor="#4ADE80"
+            android:textSize="9sp"
+            android:textStyle="bold"
+            android:visibility="gone" />
+
         <ProgressBar
             android:id="@+id/progressPosterWatch"
             style="?android:attr/progressBarStyleHorizontal"

@@ -163,6 +163,10 @@ class MainActivity : AppCompatActivity() {
 
         onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
             override fun handleOnBackPressed() {
+                if (binding.mainMenuDrawerPanel.visibility == View.VISIBLE) {
+                    closeMainMenuDrawer()
+                    return
+                }
                 if (isInstantFullscreen) {
                     if (binding.miniSideGuide.visibility == View.VISIBLE) {
                         closeMiniSideGuide()
@@ -465,6 +469,10 @@ class MainActivity : AppCompatActivity() {
                         posterGridAdapter.updateFavoriteAt(pos, nowFav)
                     }
                 }
+            },
+            onFocusItem = { item ->
+                val tag = if (item.type == StreamType.SERIES) "SÉRIE" else item.containerExtension.uppercase().ifBlank { "FILME" }
+                binding.tvPosterFocusBar.text = "${item.name}  •  $tag"
             }
         )
 
@@ -589,6 +597,7 @@ class MainActivity : AppCompatActivity() {
         binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
         binding.timelineHeaderRow.visibility = if (guideMode && !compactMobile) View.VISIBLE else View.GONE
         binding.tvFooterHints.visibility = if (compactMobile || isInstantFullscreen) View.GONE else View.VISIBLE
+        binding.tvPosterFocusBar.visibility = if (gridMode && !compactMobile) View.VISIBLE else View.GONE
         binding.tvFooterHints.text = when {
             guideMode -> "OK: Assistir / Tela Cheia   •   ▲▼: Canais   •   Segurar OK: Lembrete 🔔   •   ⚙ Config"
             gridMode -> "OK: Detalhes / Assistir   •   ▲▼◀▶: Navegar   •   ★: Favoritar   •   ⚙ Config"
@@ -794,7 +803,7 @@ class MainActivity : AppCompatActivity() {
         ) { picked ->
             when (picked.type) {
                 StreamType.LIVE -> openLiveChannelFullscreen(picked)
-                StreamType.VOD -> showVodDetailsDialog(picked)
+                StreamType.VOD -> openMovieDetail(picked)
                 else -> openVodOrSeries(picked)
             }
         }.show()
@@ -987,7 +996,61 @@ class MainActivity : AppCompatActivity() {
 
         binding.btnSync.setOnClickListener { runSync() }
         binding.btnQualityFilter.setOnClickListener { showLiveQualityFilterDialog() }
+        binding.chipLiveFavs.setOnClickListener {
+            binding.tabFavorites.performClick()
+        }
+        binding.chipLiveRecents.setOnClickListener {
+            showRecentChannelsDialog()
+        }
         binding.chipQualAll.setOnClickListener { applyLiveQualityFilter(0) }
+        binding.btnCloseMainMenu.setOnClickListener { closeMainMenuDrawer() }
+        binding.menuItemTheme.setOnClickListener {
+            val next = when (prefs.getAppTheme()) {
+                ThemeUtils.THEME_SKY -> ThemeUtils.THEME_CINEMA_DARK
+                ThemeUtils.THEME_CINEMA_DARK -> ThemeUtils.THEME_AMOLED
+                ThemeUtils.THEME_AMOLED -> ThemeUtils.THEME_CINEMA
+                else -> ThemeUtils.THEME_SKY
+            }
+            prefs.setAppTheme(next)
+            applyDynamicTheme()
+            refreshMainMenuDrawerLabels()
+            Toast.makeText(this, "Tema: ${ThemeUtils.themeName(next)}", Toast.LENGTH_SHORT).show()
+        }
+        binding.menuItemQuality.setOnClickListener {
+            closeMainMenuDrawer()
+            showLiveQualityFilterDialog()
+        }
+        binding.menuItemRecents.setOnClickListener {
+            closeMainMenuDrawer()
+            showRecentChannelsDialog()
+        }
+        binding.menuItemGlobalSearch.setOnClickListener {
+            globalSearchMode = !globalSearchMode
+            binding.btnGlobalSearch.isSelected = globalSearchMode
+            refreshMainMenuDrawerLabels()
+            Toast.makeText(
+                this,
+                if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)" else "Busca na aba atual",
+                Toast.LENGTH_SHORT
+            ).show()
+            if (searchQuery.isNotBlank()) resetAndLoadStreams()
+        }
+        binding.menuItemSync.setOnClickListener {
+            closeMainMenuDrawer()
+            runSync()
+        }
+        binding.menuItemUpdate.setOnClickListener {
+            closeMainMenuDrawer()
+            updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
+        }
+        binding.menuItemFullSettings.setOnClickListener {
+            closeMainMenuDrawer()
+            showSettingsDialog()
+        }
+        binding.menuItemLogout.setOnClickListener {
+            closeMainMenuDrawer()
+            binding.btnLogout.performClick()
+        }
         binding.chipQualBest.setOnClickListener { applyLiveQualityFilter(1) }
         binding.chipQual4k.setOnClickListener { applyLiveQualityFilter(2) }
         binding.chipQualFhd.setOnClickListener { applyLiveQualityFilter(3) }
@@ -1145,40 +1208,27 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    private fun refreshMainMenuDrawerLabels() {
+        binding.tvMenuAccountInfo.text = "Welington IPTV • v${BuildConfig.VERSION_NAME}"
+        binding.menuItemTheme.text = "🎨 Tema: ${ThemeUtils.themeName(prefs.getAppTheme())}"
+        binding.menuItemQuality.text = "📺 Qualidade: ${qualityFilterShortLabel(prefs.getLiveQualityFilter())}"
+        binding.menuItemGlobalSearch.text = "🔍 Busca Global: ${if (globalSearchMode) "Ativada" else "Desativada"}"
+    }
+
     private fun showQuickMainMenuDialog() {
-        val items = arrayOf(
-            "Qualidade dos Canais: ${qualityFilterShortLabel(prefs.getLiveQualityFilter())}",
-            "Canais Recentes",
-            "Busca Global (Tudo): ${if (globalSearchMode) "Ativada" else "Desativada"}",
-            "Atualizar Lista (Sincronizar)",
-            "Verificar Atualização do App",
-            "Configurações Completas",
-            "Sair da Conta"
-        )
-        AlertDialog.Builder(this)
-            .setTitle("Menu Principal")
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> showLiveQualityFilterDialog()
-                    1 -> showRecentChannelsDialog()
-                    2 -> {
-                        globalSearchMode = !globalSearchMode
-                        binding.btnGlobalSearch.isSelected = globalSearchMode
-                        Toast.makeText(
-                            this,
-                            if (globalSearchMode) "Busca Global ativada (TV + Filmes + Séries)" else "Busca na aba atual",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                        if (searchQuery.isNotBlank()) resetAndLoadStreams()
-                    }
-                    3 -> runSync()
-                    4 -> updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
-                    5 -> showSettingsDialog()
-                    6 -> binding.btnLogout.performClick()
-                }
-            }
-            .setNegativeButton("Fechar", null)
-            .show()
+        if (binding.mainMenuDrawerPanel.visibility == View.VISIBLE) {
+            closeMainMenuDrawer()
+        } else {
+            refreshMainMenuDrawerLabels()
+            MotionUtils.slideInFromRight(binding.mainMenuDrawerPanel)
+            binding.menuItemTheme.post { binding.menuItemTheme.requestFocus() }
+        }
+    }
+
+    private fun closeMainMenuDrawer() {
+        MotionUtils.slideOutToRight(binding.mainMenuDrawerPanel) {
+            binding.btnSettings.requestFocus()
+        }
     }
 
     private fun showSettingsDialog() {
@@ -2043,12 +2093,25 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(i)
         } else if (item.type == StreamType.VOD) {
-            showVodDetailsDialog(item)
+            openMovieDetail(item)
         } else if (item.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this)) {
             openLiveChannelFullscreen(item)
         } else {
             openFullPlayer(item)
         }
+    }
+
+    private fun openMovieDetail(item: StreamItem) {
+        val i = Intent(this, MovieDetailActivity::class.java).apply {
+            putExtra(MovieDetailActivity.EXTRA_VOD_ID, item.streamId)
+            putExtra(MovieDetailActivity.EXTRA_VOD_TITLE, item.name)
+            putExtra(MovieDetailActivity.EXTRA_VOD_COVER, item.iconUrl)
+            putExtra(MovieDetailActivity.EXTRA_VOD_EXT, item.containerExtension)
+            putExtra(MovieDetailActivity.EXTRA_CATEGORY_ID, item.categoryId)
+            putExtra(MovieDetailActivity.EXTRA_IS_FAV, item.isFavorite)
+        }
+        startActivity(i)
+        MotionUtils.applyOpenTransition(this)
     }
 
     private fun showVodDetailsDialog(item: StreamItem) {
