@@ -172,8 +172,17 @@ class TvSearchDialog(
                 onQueryUpdated()
             }
         }.apply {
+            id = View.generateViewId()
             layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.95f)
             gravity = Gravity.CENTER
+            setOnKeyListener { _, keyCode, event ->
+                if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                    val target = filterViews[selectedTypeFilter] ?: filterViews.values.firstOrNull()
+                    target?.requestFocus()
+                    return@setOnKeyListener target != null
+                }
+                false
+            }
         }
         actionRow.addView(btnSpace)
         actionRow.addView(btnBack)
@@ -218,6 +227,37 @@ class TvSearchDialog(
                     if (queryText.length < 40) {
                         queryText += ch.lowercase()
                         onQueryUpdated()
+                    }
+                }
+                if (index % 6 == 5) {
+                    setOnKeyListener { _, keyCode, event ->
+                        if (event.action == KeyEvent.ACTION_DOWN && keyCode == KeyEvent.KEYCODE_DPAD_RIGHT) {
+                            if (index == 5) {
+                                // Top-right key 'F' -> jump straight to Filter Tabs (Tudo / TV / Filmes / Séries)
+                                val tab = filterViews[selectedTypeFilter] ?: filterViews.values.firstOrNull()
+                                if (tab != null) {
+                                    tab.requestFocus()
+                                    return@setOnKeyListener true
+                                }
+                            } else {
+                                // Rows 2..6 (L, R, X, 3, 9) -> jump to Results if available, else Recent Chips, else Filter Tabs
+                                val firstResult = rvResults.findViewHolderForAdapterPosition(0)?.itemView
+                                if (firstResult != null) {
+                                    firstResult.requestFocus()
+                                    return@setOnKeyListener true
+                                }
+                                if (recentScroll.visibility == View.VISIBLE && recentContainer.childCount > 0) {
+                                    recentContainer.getChildAt(0).requestFocus()
+                                    return@setOnKeyListener true
+                                }
+                                val tab = filterViews[selectedTypeFilter] ?: filterViews.values.firstOrNull()
+                                if (tab != null) {
+                                    tab.requestFocus()
+                                    return@setOnKeyListener true
+                                }
+                            }
+                        }
+                        false
                     }
                 }
             }
@@ -270,6 +310,12 @@ class TvSearchDialog(
             }
             filterViews[typeVal] = tab
             filterRow.addView(tab)
+        }
+        val tabList = filterViews.values.toList()
+        for (i in tabList.indices) {
+            if (i == 0) tabList[i].nextFocusLeftId = btnClear.id
+            else tabList[i].nextFocusLeftId = tabList[i - 1].id
+            if (i + 1 < tabList.size) tabList[i].nextFocusRightId = tabList[i + 1].id
         }
         rightPane.addView(filterRow)
 
@@ -457,7 +503,8 @@ class TvSearchDialog(
             val c = chipViews[i]
             c.nextFocusUpId = activeFilterId
             c.nextFocusDownId = if (resultsAdapter.itemCount > 0) rvResults.id else c.id
-            if (i > 0) c.nextFocusLeftId = chipViews[i - 1].id
+            if (i == 0 && rightEdgeKeyId != View.NO_ID) c.nextFocusLeftId = rightEdgeKeyId
+            else if (i > 0) c.nextFocusLeftId = chipViews[i - 1].id
             if (i + 1 < chipViews.size) c.nextFocusRightId = chipViews[i + 1].id
         }
     }

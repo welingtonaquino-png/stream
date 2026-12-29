@@ -1020,14 +1020,13 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             where.append("AND pb.category_id IS NULL ")
         }
         for (t in tokens) {
-            where.append("AND (s.search_name LIKE ? OR s.name LIKE ?) ")
-            args.add("%$t%")
-            args.add("%$t%")
+            where.append("AND instr(s.search_name, ?) > 0 ")
+            args.add(t)
         }
 
-        // Prefix match first, then word-start match, then alphabetical
-        args.add("$normQuery%")
-        args.add("% ${tokens[0]}%")
+        // Prefix match first, then word-start match, then alphabetical (pure C instr, ultra-fast)
+        args.add(normQuery)
+        args.add(" ${tokens[0]}")
 
         val sql = """
             SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
@@ -1038,8 +1037,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             $where
             ORDER BY
                 CASE
-                    WHEN s.search_name LIKE ? THEN 0
-                    WHEN s.search_name LIKE ? THEN 1
+                    WHEN instr(s.search_name, ?) = 1 THEN 0
+                    WHEN instr(s.search_name, ?) > 0 THEN 1
                     ELSE 2
                 END,
                 s.name COLLATE NOCASE ASC
