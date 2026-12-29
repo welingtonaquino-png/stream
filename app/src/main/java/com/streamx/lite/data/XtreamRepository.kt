@@ -21,6 +21,16 @@ import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import android.annotation.SuppressLint
+import okhttp3.ConnectionSpec
+import okhttp3.Protocol
+import okhttp3.Response
+import java.security.SecureRandom
+import java.security.cert.X509Certificate
+import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLContext
+import javax.net.ssl.SSLException
+import javax.net.ssl.X509TrustManager
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.text.SimpleDateFormat
@@ -54,11 +64,81 @@ class XtreamRepository(
         return entry
     }
 
+    @SuppressLint("TrustAllX509TrustManager")
+    private fun buildPermissiveTlsM3uClient(): OkHttpClient {
+        val trustAll = object : X509TrustManager {
+            override fun checkClientTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun checkServerTrusted(chain: Array<out X509Certificate>?, authType: String?) {}
+            override fun getAcceptedIssuers(): Array<X509Certificate> = emptyArray()
+        }
+        val sslContext = SSLContext.getInstance("TLS").apply {
+            init(null, arrayOf(trustAll), SecureRandom())
+        }
+        return client.newBuilder()
+            .readTimeout(90, TimeUnit.SECONDS)
+            .sslSocketFactory(sslContext.socketFactory, trustAll)
+            .hostnameVerifier { _, _ -> true }
+            .connectionSpecs(
+                listOf(
+                    ConnectionSpec.MODERN_TLS,
+                    ConnectionSpec.COMPATIBLE_TLS,
+                    ConnectionSpec.CLEARTEXT
+                )
+            )
+            .protocols(listOf(Protocol.HTTP_1_1))
+            .build()
+    }
+
+    private fun executeM3uRequest(m3uUrl: String): Response {
+        val m3uClient = client.newBuilder()
+            .readTimeout(90, TimeUnit.SECONDS)
+            .build()
+
+        fun buildReq(url: String): Request = Request.Builder()
+            .url(url)
+            .header("User-Agent", "VLC/3.0.18 LibVLC/3.0.18")
+            .build()
+
+        try {
+            return m3uClient.newCall(buildReq(m3uUrl)).execute()
+        } catch (ssl: SSLException) {
+            val isHttps = m3uUrl.startsWith("https://", ignoreCase = true)
+            val msg = ssl.message.orEmpty()
+            val likelyPlainHttpOnHttps = isHttps && (
+                msg.contains("Unable to parse TLS packet header", ignoreCase = true) ||
+                msg.contains("WRONG_VERSION_NUMBER", ignoreCase = true) ||
+                msg.contains("UNEXPECTED_MESSAGE", ignoreCase = true)
+            )
+
+            // 1) If server responded with plain HTTP to an https:// request, retry over http://
+            if (likelyPlainHttpOnHttps) {
+                val httpUrl = "http://" + m3uUrl.substring(8)
+                try {
+                    return m3uClient.newCall(buildReq(httpUrl)).execute()
+                } catch (_: Exception) {
+                }
+            }
+
+            // 2) Try permissive TLS (handles self-signed, expired, or legacy TLS IPTV servers)
+            try {
+                return buildPermissiveTlsM3uClient().newCall(buildReq(m3uUrl)).execute()
+            } catch (_: Exception) {
+            }
+
+            // 3) Final fallback: if URL was https:// and permissive TLS also failed, try plain http://
+            if (isHttps && !likelyPlainHttpOnHttps) {
+                val httpUrl = "http://" + m3uUrl.substring(8)
+                return m3uClient.newCall(buildReq(httpUrl)).execute()
+            }
+
+            throw ssl
+        }
+    }
+
     suspend fun authenticate(creds: Credentials): Result<String> = withContext(Dispatchers.IO) {
         try {
             if (creds.isM3u) {
-                val req = Request.Builder().url(creds.cleanServer).build()
-                client.newCall(req).execute().use { resp ->
+                executeM3uRequest(creds.cleanServer).use { resp ->
                     if (!resp.isSuccessful) {
                         return@withContext Result.failure(Exception("Erro HTTP ${resp.code} ao baixar M3U"))
                     }
@@ -551,8 +631,7 @@ class XtreamRepository(
 
     private fun syncM3u(m3uUrl: String, onProgress: (String) -> Unit) {
         onProgress("Baixando lista M3U...")
-        val req = Request.Builder().url(m3uUrl).build()
-        client.newCall(req).execute().use { resp ->
+        executeM3uRequest(m3uUrl).use { resp ->
             if (!resp.isSuccessful) throw Exception("Erro HTTP ${resp.code} ao baixar M3U")
             val stream = resp.body?.byteStream() ?: throw Exception("Resposta M3U vazia")
 
