@@ -59,6 +59,7 @@ class TvSearchDialog(
     private lateinit var rvResults: RecyclerView
     private lateinit var resultsAdapter: SearchResultAdapter
     private val filterViews = LinkedHashMap<String?, TextView>()
+    private var rightEdgeKeyId: Int = View.NO_ID
 
     private val keys = listOf(
         "A", "B", "C", "D", "E", "F",
@@ -196,7 +197,6 @@ class TvSearchDialog(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         var firstKeyView: View? = null
-        var rightEdgeKeyId = View.NO_ID
         keys.forEachIndexed { index, ch ->
             val keyNormal = ThemeUtils.makePillDrawable(activity, surface, border, 8f)
             val keyFocused = ThemeUtils.makePillDrawable(activity, accentFill, accent, 8f).apply {
