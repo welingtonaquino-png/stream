@@ -220,7 +220,7 @@ class XtreamRepository(
             val stream = resp.body?.byteStream() ?: return
             val sqlDb = db.writableDatabase
             val stmt: SQLiteStatement = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext) VALUES (?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
             )
             sqlDb.beginTransaction()
             try {
@@ -258,6 +258,7 @@ class XtreamRepository(
                             stmt.bindString(4, categoryId)
                             stmt.bindString(5, iconUrl)
                             stmt.bindString(6, ext)
+                            stmt.bindString(7, db.normalizeForSearch(name))
                             stmt.executeInsert()
                         }
                     }
@@ -560,7 +561,7 @@ class XtreamRepository(
                 "INSERT OR REPLACE INTO categories (id, type, name) VALUES (?, ?, ?)"
             )
             val streamStmt = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext) VALUES (?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
             )
             val seenCats = HashSet<String>()
             var totalCount = 0
@@ -620,6 +621,7 @@ class XtreamRepository(
                             streamStmt.bindString(4, catId)
                             streamStmt.bindString(5, pendingLogo)
                             streamStmt.bindString(6, ext)
+                            streamStmt.bindString(7, db.normalizeForSearch(name))
                             streamStmt.executeInsert()
 
                             totalCount++

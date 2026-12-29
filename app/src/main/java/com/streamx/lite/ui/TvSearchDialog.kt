@@ -187,6 +187,7 @@ class TvSearchDialog(
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f)
         }
         var firstKeyView: View? = null
+        var rightEdgeKeyId = View.NO_ID
         keys.forEachIndexed { index, ch ->
             val keyNormal = ThemeUtils.makePillDrawable(activity, surface, border, 8f)
             val keyFocused = ThemeUtils.makePillDrawable(activity, accentFill, accent, 8f).apply {
@@ -220,6 +221,8 @@ class TvSearchDialog(
                     }
                 }
             }
+            btn.id = View.generateViewId()
+            if (index == 5) rightEdgeKeyId = btn.id
             grid.addView(btn)
             if (firstKeyView == null) firstKeyView = btn
         }
@@ -247,6 +250,7 @@ class TvSearchDialog(
         filterViews.clear()
         for ((typeVal, label) in filterDefs) {
             val tab = TextView(activity).apply {
+                id = View.generateViewId()
                 text = label
                 textSize = 13f
                 setTypeface(null, Typeface.BOLD)
@@ -272,6 +276,9 @@ class TvSearchDialog(
         // Recent searches chips bar
         recentScroll = HorizontalScrollView(activity).apply {
             isHorizontalScrollBarEnabled = false
+            isFocusable = false
+            isFocusableInTouchMode = false
+            descendantFocusability = ViewGroup.FOCUS_AFTER_DESCENDANTS
             layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                 bottomMargin = px(8)
             }
@@ -298,6 +305,7 @@ class TvSearchDialog(
             onPickItem(picked)
         }
         rvResults = RecyclerView(activity).apply {
+            id = View.generateViewId()
             layoutManager = LinearLayoutManager(activity)
             adapter = resultsAdapter
             itemAnimator = null
@@ -394,8 +402,12 @@ class TvSearchDialog(
     private fun renderRecentChips() {
         val recents = prefs.getRecentSearches()
         recentContainer.removeAllViews()
+        val activeFilterId = filterViews[selectedTypeFilter]?.id ?: filterViews.values.firstOrNull()?.id ?: View.NO_ID
         if (recents.isEmpty() || queryText.trim().length >= 2) {
             recentScroll.visibility = View.GONE
+            for (tab in filterViews.values) {
+                tab.nextFocusDownId = rvResults.id
+            }
             return
         }
         recentScroll.visibility = View.VISIBLE
@@ -406,26 +418,48 @@ class TvSearchDialog(
         val accentFill = ThemeUtils.accentFillColor(activity)
         val border = ThemeUtils.borderColor(activity)
 
+        val chipViews = ArrayList<TextView>()
         for (term in recents) {
             val chip = makeActionButton("🕘 $term", surface, accentFill, accent, border, px(11), px(6)) {
                 queryText = term
                 onQueryUpdated(immediate = true)
+                rvResults.postDelayed({
+                    rvResults.findViewHolderForAdapterPosition(0)?.itemView?.requestFocus()
+                }, 180L)
             }.apply {
+                id = View.generateViewId()
                 textSize = 12f
                 layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
                     marginEnd = px(8)
                 }
             }
             recentContainer.addView(chip)
+            chipViews.add(chip)
         }
         val clearChip = makeActionButton("Limpar histórico", surface, accentFill, accent, border, px(10), px(6)) {
             prefs.clearRecentSearches()
             renderRecentChips()
+            filterViews[selectedTypeFilter]?.requestFocus()
         }.apply {
+            id = View.generateViewId()
             textSize = 11.5f
             setTextColor(Color.parseColor("#94A3B8"))
         }
         recentContainer.addView(clearChip)
+        chipViews.add(clearChip)
+
+        // Explicit D-pad focus wiring so Up/Down NEVER jumps wildly off recent search chips
+        val firstChipId = chipViews.firstOrNull()?.id ?: rvResults.id
+        for (tab in filterViews.values) {
+            tab.nextFocusDownId = firstChipId
+        }
+        for (i in chipViews.indices) {
+            val c = chipViews[i]
+            c.nextFocusUpId = activeFilterId
+            c.nextFocusDownId = if (resultsAdapter.itemCount > 0) rvResults.id else c.id
+            if (i > 0) c.nextFocusLeftId = chipViews[i - 1].id
+            if (i + 1 < chipViews.size) c.nextFocusRightId = chipViews[i + 1].id
+        }
     }
 
     private fun onQueryUpdated(immediate: Boolean = false) {

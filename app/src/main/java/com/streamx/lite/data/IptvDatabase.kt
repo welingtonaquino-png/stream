@@ -276,7 +276,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         } else {
             where.append("AND s.type = ? ")
             args.add(type)
-            if (!categoryId.isNullOrEmpty() && categoryId != "ALL") {
+            if (query.isBlank() && !categoryId.isNullOrEmpty() && categoryId != "ALL") {
                 where.append("AND s.category_id = ? ")
                 args.add(categoryId)
             }
@@ -287,8 +287,18 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
 
         if (query.isNotBlank()) {
-            where.append("AND s.name LIKE ? ")
-            args.add("%${query.trim()}%")
+            val normQ = normalizeForSearch(query)
+            val qTokens = normQ.split(" ").filter { it.isNotEmpty() }
+            if (qTokens.isNotEmpty()) {
+                for (tok in qTokens) {
+                    where.append("AND (s.search_name LIKE ? OR s.name LIKE ?) ")
+                    args.add("%$tok%")
+                    args.add("%$tok%")
+                }
+            } else {
+                where.append("AND s.name LIKE ? ")
+                args.add("%${query.trim()}%")
+            }
         }
 
         val filterAffiliates = (type == StreamType.LIVE && !favoritesOnly && query.isBlank() && preferredAffiliates.isNotEmpty())
@@ -990,17 +1000,12 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
-        if (!searchIndexVerified) {
+        val hasEmpty = readableDatabase.rawQuery(
+            "SELECT 1 FROM streams WHERE search_name = '' LIMIT 1", null
+        ).use { it.moveToFirst() }
+        if (hasEmpty) {
             synchronized(this) {
-                if (!searchIndexVerified) {
-                    val hasEmpty = readableDatabase.rawQuery(
-                        "SELECT 1 FROM streams WHERE search_name = '' LIMIT 1", null
-                    ).use { it.moveToFirst() }
-                    if (hasEmpty) {
-                        backfillSearchNames()
-                    }
-                    searchIndexVerified = true
-                }
+                backfillSearchNames()
             }
         }
 
@@ -1015,7 +1020,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             where.append("AND pb.category_id IS NULL ")
         }
         for (t in tokens) {
-            where.append("AND s.search_name LIKE ? ")
+            where.append("AND (s.search_name LIKE ? OR s.name LIKE ?) ")
+            args.add("%$t%")
             args.add("%$t%")
         }
 
@@ -1059,7 +1065,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
-    private fun normalizeForSearch(input: String): String {
+    fun normalizeForSearch(input: String): String {
         if (input.isBlank()) return ""
         val nfd = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
         val sb = StringBuilder(nfd.length)
