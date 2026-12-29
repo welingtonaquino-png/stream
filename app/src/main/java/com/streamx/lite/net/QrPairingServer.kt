@@ -18,6 +18,8 @@ import java.net.Socket
 import java.net.URLDecoder
 import java.security.SecureRandom
 import java.util.Collections
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
 
 data class QrPairingPayload(
     val credentials: Credentials?,
@@ -36,6 +38,7 @@ class QrPairingServer(
 ) {
     private var serverSocket: ServerSocket? = null
     private var workerThread: Thread? = null
+    private var clientPool: ExecutorService? = null
     @Volatile
     private var running = false
 
@@ -57,6 +60,8 @@ class QrPairingServer(
         localIp = ip
         port = ss.localPort
         running = true
+        val pool = Executors.newFixedThreadPool(3)
+        clientPool = pool
 
         workerThread = Thread({
             while (running) {
@@ -65,7 +70,11 @@ class QrPairingServer(
                 } catch (_: Exception) {
                     break
                 }
-                handleClient(client)
+                try {
+                    pool.execute { handleClient(client) }
+                } catch (_: Exception) {
+                    try { client.close() } catch (_: Exception) {}
+                }
             }
         }, "QrPairingServer").apply {
             isDaemon = true
@@ -82,7 +91,27 @@ class QrPairingServer(
         } catch (_: Exception) {
         }
         serverSocket = null
+        try {
+            clientPool?.shutdownNow()
+        } catch (_: Exception) {
+        }
+        clientPool = null
         workerThread = null
+    }
+
+    private fun extractQueryToken(path: String): String {
+        val query = path.substringAfter("?", "")
+        for (pair in query.split("&")) {
+            val eq = pair.indexOf('=')
+            if (eq > 0 && pair.substring(0, eq) == "t") {
+                return try {
+                    URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim()
+                } catch (_: Exception) {
+                    ""
+                }
+            }
+        }
+        return ""
     }
 
     private fun handleClient(socket: Socket) {
@@ -126,14 +155,7 @@ class QrPairingServer(
             }
 
             if (method == "GET" && path.startsWith("/export")) {
-                val query = path.substringAfter("?", "")
-                var reqToken = ""
-                for (pair in query.split("&")) {
-                    val eq = pair.indexOf('=')
-                    if (eq > 0 && pair.substring(0, eq) == "t") {
-                        reqToken = URLDecoder.decode(pair.substring(eq + 1), "UTF-8").trim()
-                    }
-                }
+                val reqToken = extractQueryToken(path)
                 if (reqToken != token) {
                     writeResponse(socket, 403, "application/json", """{"ok":false,"error":"invalid_token"}""")
                     return
@@ -151,6 +173,11 @@ class QrPairingServer(
             }
 
             if (method == "GET" && path.startsWith("/pair")) {
+                val reqToken = extractQueryToken(path)
+                if (reqToken != token) {
+                    writeResponse(socket, 403, "text/plain; charset=utf-8", "Forbidden: invalid or missing pairing token")
+                    return
+                }
                 writeResponse(socket, 200, "text/html; charset=utf-8", buildFallbackHtml())
                 return
             }

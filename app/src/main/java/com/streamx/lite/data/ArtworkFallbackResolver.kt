@@ -31,7 +31,7 @@ class ArtworkFallbackResolver(
     private val client: OkHttpClient,
     private val db: IptvDatabase
 ) {
-    private val memCache = ConcurrentHashMap<String, String>()
+    private val memCache = LruCache<String, String>(600)
     private val semaphore = Semaphore(5)
 
     private val probeClient: OkHttpClient by lazy {
@@ -42,16 +42,16 @@ class ArtworkFallbackResolver(
     }
 
     fun getCachedFallback(item: StreamItem): String? {
-        val v = memCache["${item.type}:${item.streamId}"] ?: return null
+        val v = memCache.get("${item.type}:${item.streamId}") ?: return null
         return v.ifBlank { null }
     }
 
     suspend fun resolveFallback(item: StreamItem): String? = withContext(Dispatchers.IO) {
         val key = "${item.type}:${item.streamId}"
-        memCache[key]?.let { return@withContext it.ifBlank { null } }
+        memCache.get(key)?.let { return@withContext it.ifBlank { null } }
 
         val url = semaphore.withPermit {
-            memCache[key]?.let { return@withPermit it.ifBlank { null } }
+            memCache.get(key)?.let { return@withPermit it.ifBlank { null } }
             when (item.type) {
                 StreamType.LIVE -> resolveLiveLogo(item.name)
                 StreamType.VOD -> resolveMoviePoster(item.name)
@@ -60,7 +60,7 @@ class ArtworkFallbackResolver(
             }
         }
 
-        memCache[key] = url.orEmpty()
+        memCache.put(key, url.orEmpty())
         if (!url.isNullOrBlank()) {
             db.updateStreamIcon(item.streamId, item.type, url)
         }
@@ -69,7 +69,7 @@ class ArtworkFallbackResolver(
 
     suspend fun resolveCoverByName(name: String, type: String): String? = withContext(Dispatchers.IO) {
         val key = "name:$type:${normalize(name)}"
-        memCache[key]?.let { return@withContext it.ifBlank { null } }
+        memCache.get(key)?.let { return@withContext it.ifBlank { null } }
         val url = semaphore.withPermit {
             when (type) {
                 StreamType.SERIES -> resolveSeriesPoster(name)
@@ -77,7 +77,7 @@ class ArtworkFallbackResolver(
                 else -> resolveLiveLogo(name)
             }
         }
-        memCache[key] = url.orEmpty()
+        memCache.put(key, url.orEmpty())
         url
     }
 
@@ -99,7 +99,7 @@ class ArtworkFallbackResolver(
         // 2. Dynamic slug probe on tv-logos GitHub repository (Brazil -> US)
         val cleaned = cleanChannelForSlug(rawName)
         if (cleaned.length in 2..28) {
-            val slug = cleaned.replace(Regex("[^a-z0-9]+"), "-").trim('-')
+            val slug = NON_ALNUM_SLUG_RE.replace(cleaned, "-").trim('-')
             if (slug.length >= 2) {
                 val candidates = listOf(
                     "https://raw.githubusercontent.com/tv-logo/tv-logos/main/countries/brazil/$slug-br.png",
@@ -255,7 +255,7 @@ class ArtworkFallbackResolver(
 
     private fun fetchWikipediaThumb(query: String, lang: String): String? {
         return try {
-            val formatted = query.trim().replace(Regex("\\s+"), "_")
+            val formatted = MULTI_SPACE_RE.replace(query.trim(), "_")
             val encoded = URLEncoder.encode(formatted, "UTF-8").replace("+", "%20")
             val url = "https://$lang.wikipedia.org/api/rest_v1/page/summary/$encoded"
             val req = Request.Builder().url(url).header("User-Agent", "WelingtonIPTV/4.5").build()
@@ -286,38 +286,50 @@ class ArtworkFallbackResolver(
 
     private fun cleanChannelForSlug(raw: String): String {
         var s = normalize(raw)
-        s = s.replace(Regex("^(br|bra|pt|us|usa|uk|es|lat|canais|canal|tv)\\s*[:|\\-/]+\\s*"), "")
-        s = s.replace(Regex("\\b(4k|uhd|fhd|hd|sd|h265|hevc|60fps|hdr|br|bra|brasil|backup|alt|alternativo|fhd2|hd2|sd2|24h|tv)\\b"), " ")
-        s = s.replace(Regex("[\\[\\](){}|\\-:]"), " ")
-        return s.replace(Regex("\\s+"), " ").trim()
+        s = SLUG_PREFIX_RE.replace(s, "")
+        s = SLUG_TAG_RE.replace(s, " ")
+        s = SLUG_PUNCT_RE.replace(s, " ")
+        return MULTI_SPACE_RE.replace(s, " ").trim()
     }
 
     private fun cleanTitle(raw: String): String {
         var s = raw
         // Strip leading IPTV prefixes like "BR | ", "FILME - ", "4K | ", "[L] "
-        s = s.replace(Regex("^\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|[A-Z]{2,6}\\s*[|:\\-/]+)\\s*", RegexOption.IGNORE_CASE), "")
-        s = s.replace(Regex("^\\s*(?:filme|filmes|serie|series|série|séries|novela|anime|doc|4k|uhd|fhd|hd|sd|lancamento|lançamento)\\s*[|:\\-/]+\\s*", RegexOption.IGNORE_CASE), "")
+        s = TITLE_PREFIX_1_RE.replace(s, "")
+        s = TITLE_PREFIX_2_RE.replace(s, "")
         // Strip bracketed tags and parenthesized years/languages
-        s = s.replace(Regex("\\[[^\\]]*\\]"), " ")
-        s = s.replace(Regex("\\([^)]*\\)"), " ")
+        s = BRACKETS_RE.replace(s, " ")
+        s = PARENS_RE.replace(s, " ")
         // Strip technical/language tags
-        s = s.replace(
-            Regex("\\b(4K|UHD|FHD|HD|SD|H265|H264|HEVC|HDR|HDR10|1080P|720P|2160P|WEB-?DL|BLURAY|CAM|TS|LEG|DUB|DUBLADO|LEGENDADO|DUAL|NACIONAL|CAMRIP|EXTENDED|DIRECTORS CUT|COMPLETO|COMPLETA|S\\d{1,2}E\\d{1,2}|T\\d{1,2})\\b", RegexOption.IGNORE_CASE),
-            " "
-        )
+        s = TITLE_TECH_RE.replace(s, " ")
         // Strip trailing 4-digit year
-        s = s.replace(Regex("\\b(19|20)\\d{2}\\b"), " ")
-        s = s.replace(Regex("[|*_]+"), " ")
-        s = s.replace(Regex("\\s+-\\s*$"), "")
-        return s.replace(Regex("\\s+"), " ").trim()
+        s = YEAR_RE.replace(s, " ")
+        s = TITLE_SYM_RE.replace(s, " ")
+        s = TRAILING_DASH_RE.replace(s, "")
+        return MULTI_SPACE_RE.replace(s, " ").trim()
     }
 
     private fun normalize(s: String): String {
         val nfd = Normalizer.normalize(s, Normalizer.Form.NFD)
-        return nfd.replace(Regex("\\p{InCombiningDiacriticalMarks}+"), "").lowercase().trim()
+        return DIACRITICS_RE.replace(nfd, "").lowercase().trim()
     }
 
     companion object {
+        private val MULTI_SPACE_RE = Regex("\\s+")
+        private val DIACRITICS_RE = Regex("\\p{InCombiningDiacriticalMarks}+")
+        private val NON_ALNUM_SLUG_RE = Regex("[^a-z0-9]+")
+        private val SLUG_PREFIX_RE = Regex("^(br|bra|pt|us|usa|uk|es|lat|canais|canal|tv)\\s*[:|\\-/]+\\s*")
+        private val SLUG_TAG_RE = Regex("\\b(4k|uhd|fhd|hd|sd|h265|hevc|60fps|hdr|br|bra|brasil|backup|alt|alternativo|fhd2|hd2|sd2|24h|tv)\\b")
+        private val SLUG_PUNCT_RE = Regex("[\\[\\](){}|\\-:]")
+        private val TITLE_PREFIX_1_RE = Regex("^\\s*(?:\\[[^\\]]*\\]|\\([^)]*\\)|[A-Z]{2,6}\\s*[|:\\-/]+)\\s*", RegexOption.IGNORE_CASE)
+        private val TITLE_PREFIX_2_RE = Regex("^\\s*(?:filme|filmes|serie|series|série|séries|novela|anime|doc|4k|uhd|fhd|hd|sd|lancamento|lançamento)\\s*[|:\\-/]+\\s*", RegexOption.IGNORE_CASE)
+        private val BRACKETS_RE = Regex("\\[[^\\]]*\\]")
+        private val PARENS_RE = Regex("\\([^)]*\\)")
+        private val TITLE_TECH_RE = Regex("\\b(4K|UHD|FHD|HD|SD|H265|H264|HEVC|HDR|HDR10|1080P|720P|2160P|WEB-?DL|BLURAY|CAM|TS|LEG|DUB|DUBLADO|LEGENDADO|DUAL|NACIONAL|CAMRIP|EXTENDED|DIRECTORS CUT|COMPLETO|COMPLETA|S\\d{1,2}E\\d{1,2}|T\\d{1,2})\\b", RegexOption.IGNORE_CASE)
+        private val YEAR_RE = Regex("\\b(19|20)\\d{2}\\b")
+        private val TITLE_SYM_RE = Regex("[|*_]+")
+        private val TRAILING_DASH_RE = Regex("\\s+-\\s*$")
+
         private val PALETTE = intArrayOf(
             Color.parseColor("#0284C7"), // Sky Blue
             Color.parseColor("#2563EB"), // Royal Blue
@@ -335,27 +347,33 @@ class ArtworkFallbackResolver(
         private val MONO_TAG_RE = Regex("\\b(4K|UHD|FHD|HD|SD|H265|HEVC|LEG|DUB|BR)\\b", RegexOption.IGNORE_CASE)
         private val MONO_SPLIT_RE = Regex("[\\s\\-_|:/]+")
         private val DARK_BASE = Color.parseColor("#0B1324")
-        private val monogramCache = LruCache<String, Drawable>(180)
+
+        private data class MonogramSpec(
+            val initials: String,
+            val accentColor: Int,
+            val isPoster: Boolean
+        )
+
+        private val monogramSpecCache = LruCache<String, MonogramSpec>(240)
 
         fun createMonogramDrawable(rawName: String, isPoster: Boolean = false): Drawable {
             val cacheKey = if (isPoster) "P:$rawName" else "L:$rawName"
-            monogramCache.get(cacheKey)?.let { return it }
-
-            val cleaned = rawName
-                .replace(MONO_PREFIX_RE, "")
-                .replace(MONO_TAG_RE, " ")
-                .trim()
-            val words = cleaned.split(MONO_SPLIT_RE).filter { it.isNotEmpty() && it[0].isLetterOrDigit() }
-            val initials = when {
-                words.size >= 2 -> "${words[0][0]}${words[1][0]}".uppercase()
-                words.size == 1 -> words[0].take(if (isPoster) 2 else 3).uppercase()
-                else -> "TV"
+            val spec = monogramSpecCache.get(cacheKey) ?: run {
+                val cleaned = rawName
+                    .replace(MONO_PREFIX_RE, "")
+                    .replace(MONO_TAG_RE, " ")
+                    .trim()
+                val words = cleaned.split(MONO_SPLIT_RE).filter { it.isNotEmpty() && it[0].isLetterOrDigit() }
+                val initials = when {
+                    words.size >= 2 -> "${words[0][0]}${words[1][0]}".uppercase()
+                    words.size == 1 -> words[0].take(if (isPoster) 2 else 3).uppercase()
+                    else -> "TV"
+                }
+                val hash = abs((cleaned.ifBlank { rawName }).hashCode())
+                val accent = PALETTE[hash % PALETTE.size]
+                MonogramSpec(initials, accent, isPoster).also { monogramSpecCache.put(cacheKey, it) }
             }
-            val hash = abs((cleaned.ifBlank { rawName }).hashCode())
-            val accent = PALETTE[hash % PALETTE.size]
-            val drawable = MonogramBadgeDrawable(initials, accent, DARK_BASE, isPoster)
-            monogramCache.put(cacheKey, drawable)
-            return drawable
+            return MonogramBadgeDrawable(spec.initials, spec.accentColor, DARK_BASE, spec.isPoster)
         }
 
         private class MonogramBadgeDrawable(

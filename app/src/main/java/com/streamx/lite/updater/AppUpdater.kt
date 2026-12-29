@@ -159,9 +159,10 @@ class AppUpdater(
     fun startDownloadAndInstall(
         scope: CoroutineScope,
         apkUrl: String,
+        expectedSha256: String = "",
         onFailed: ((String) -> Unit)? = null
     ) {
-        downloadAndInstall(scope, apkUrl, onFailed)
+        downloadAndInstall(scope, apkUrl, expectedSha256, onFailed)
     }
 
     private suspend fun fetchLatestRelease(repo: String): Result<UpdateInfo> = withContext(Dispatchers.IO) {
@@ -180,8 +181,9 @@ class AppUpdater(
                         val ver = obj.get("version")?.asString?.removePrefix("v")?.trim().orEmpty()
                         val apkUrl = obj.get("url")?.asString.orEmpty()
                         val notes = obj.get("notes")?.asString.orEmpty()
+                        val sha256 = obj.get("sha256")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
                         if (ver.isNotBlank() && apkUrl.isNotBlank()) {
-                            return@withContext Result.success(UpdateInfo(ver, apkUrl, notes))
+                            return@withContext Result.success(UpdateInfo(ver, apkUrl, notes, sha256))
                         }
                     }
                 }
@@ -250,13 +252,18 @@ class AppUpdater(
             .setTitle("Atualização disponível")
             .setMessage(msg)
             .setPositiveButton("Atualizar agora") { _, _ ->
-                downloadAndInstall(scope, info.downloadUrl)
+                downloadAndInstall(scope, info.downloadUrl, info.sha256)
             }
             .setNegativeButton("Depois", null)
             .show()
     }
 
-    private fun downloadAndInstall(scope: CoroutineScope, apkUrl: String, onFailed: ((String) -> Unit)? = null) {
+    private fun downloadAndInstall(
+        scope: CoroutineScope,
+        apkUrl: String,
+        expectedSha256: String = "",
+        onFailed: ((String) -> Unit)? = null
+    ) {
         val container = LinearLayout(activity).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(48, 32, 48, 24)
@@ -299,6 +306,10 @@ class AppUpdater(
                         val outFile = File(activity.cacheDir, "StreamX-Lite-update.apk")
                         if (outFile.exists()) outFile.delete()
 
+                        val digest = if (expectedSha256.isNotBlank()) {
+                            java.security.MessageDigest.getInstance("SHA-256")
+                        } else null
+
                         body.byteStream().use { input ->
                             FileOutputStream(outFile).use { output ->
                                 val buf = ByteArray(8192)
@@ -307,6 +318,7 @@ class AppUpdater(
                                 var lastPct = -1
                                 while (input.read(buf).also { read = it } != -1) {
                                     output.write(buf, 0, read)
+                                    digest?.update(buf, 0, read)
                                     downloaded += read
                                     if (totalBytes > 0) {
                                         val pct = ((downloaded * 100) / totalBytes).toInt()
@@ -319,6 +331,15 @@ class AppUpdater(
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        if (digest != null) {
+                            val actualHex = digest.digest().joinToString("") { "%02x".format(it) }
+                            if (!actualHex.equals(expectedSha256.trim(), ignoreCase = true)) {
+                                outFile.delete()
+                                errorMsg = "Integridade do APK inválida (SHA-256 divergente)"
+                                return@withContext null
                             }
                         }
                         outFile
@@ -345,6 +366,38 @@ class AppUpdater(
     }
 
     private fun installApk(apkFile: File) {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            val canInstall = try {
+                activity.packageManager.canRequestPackageInstalls()
+            } catch (_: Throwable) {
+                true
+            }
+            if (!canInstall) {
+                AlertDialog.Builder(activity)
+                    .setTitle("Permissão para instalar atualização")
+                    .setMessage("Ative \"Instalar apps desconhecidos\" para o Welington IPTV Player e depois volte para concluir a atualização.")
+                    .setPositiveButton("Abrir configurações") { _, _ ->
+                        try {
+                            val settingsIntent = Intent(
+                                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                android.net.Uri.parse("package:${activity.packageName}")
+                            )
+                            activity.startActivity(settingsIntent)
+                        } catch (_: Exception) {
+                            launchApkInstallerIntent(apkFile)
+                        }
+                    }
+                    .setNegativeButton("Tentar instalar") { _, _ ->
+                        launchApkInstallerIntent(apkFile)
+                    }
+                    .show()
+                return
+            }
+        }
+        launchApkInstallerIntent(apkFile)
+    }
+
+    private fun launchApkInstallerIntent(apkFile: File) {
         try {
             val uri = FileProvider.getUriForFile(
                 activity,
@@ -362,17 +415,19 @@ class AppUpdater(
         }
     }
 
-    private fun isNewerVersion(remote: String, current: String): Boolean {
-        val rParts = remote.split(".").map { it.toIntOrNull() ?: 0 }
-        val cParts = current.split(".").map { it.toIntOrNull() ?: 0 }
-        val maxLen = maxOf(rParts.size, cParts.size)
-        for (i in 0 until maxLen) {
-            val r = rParts.getOrElse(i) { 0 }
-            val c = cParts.getOrElse(i) { 0 }
-            if (r > c) return true
-            if (r < c) return false
+    companion object {
+        internal fun isNewerVersion(remote: String, current: String): Boolean {
+            val rParts = remote.removePrefix("v").trim().split(".").map { it.toIntOrNull() ?: 0 }
+            val cParts = current.removePrefix("v").trim().split(".").map { it.toIntOrNull() ?: 0 }
+            val maxLen = maxOf(rParts.size, cParts.size)
+            for (i in 0 until maxLen) {
+                val r = rParts.getOrElse(i) { 0 }
+                val c = cParts.getOrElse(i) { 0 }
+                if (r > c) return true
+                if (r < c) return false
+            }
+            return false
         }
-        return false
     }
 
     private class Tls12SocketFactory(

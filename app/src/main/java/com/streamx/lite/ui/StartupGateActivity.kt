@@ -80,6 +80,11 @@ class StartupGateActivity : AppCompatActivity() {
                     cardBgColor = Color.parseColor("#1E0C10")
                     accentColor = Color.parseColor("#EF4444")
                 }
+                ThemeUtils.THEME_CINEMA_DARK -> {
+                    rootBgColor = Color.parseColor("#090B10")
+                    cardBgColor = Color.parseColor("#10131C")
+                    accentColor = Color.parseColor("#E50914")
+                }
                 else -> {
                     rootBgColor = Color.parseColor("#070D19")
                     cardBgColor = Color.parseColor("#111C33")
@@ -382,7 +387,7 @@ class StartupGateActivity : AppCompatActivity() {
             btnPrimary.isEnabled = false
             btnSecondary.isEnabled = false
             tvStatus.text = "Baixando v${info.versionName}..."
-            updater?.startDownloadAndInstall(lifecycleScope, info.downloadUrl) { errMsg ->
+            updater?.startDownloadAndInstall(lifecycleScope, info.downloadUrl, info.sha256) { errMsg ->
                 isDownloading = false
                 btnPrimary.isEnabled = true
                 btnSecondary.isEnabled = true

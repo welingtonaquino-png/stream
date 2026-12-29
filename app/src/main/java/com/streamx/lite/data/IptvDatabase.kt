@@ -12,6 +12,14 @@ import org.json.JSONObject
 
 class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 6) {
 
+    override fun onConfigure(db: SQLiteDatabase) {
+        super.onConfigure(db)
+        try {
+            db.enableWriteAheadLogging()
+        } catch (_: Throwable) {
+        }
+    }
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             """
@@ -170,6 +178,71 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         )
     }
 
+    fun prepareStagingTables() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.execSQL("DROP TABLE IF EXISTS categories_staging")
+            db.execSQL("DROP TABLE IF EXISTS streams_staging")
+            db.execSQL(
+                """
+                CREATE TABLE categories_staging (
+                    id TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    PRIMARY KEY (id, type)
+                )
+                """.trimIndent()
+            )
+            db.execSQL(
+                """
+                CREATE TABLE streams_staging (
+                    stream_id TEXT NOT NULL,
+                    type TEXT NOT NULL,
+                    name TEXT NOT NULL,
+                    category_id TEXT NOT NULL,
+                    icon_url TEXT NOT NULL,
+                    ext TEXT NOT NULL,
+                    search_name TEXT NOT NULL DEFAULT '',
+                    PRIMARY KEY (stream_id, type)
+                )
+                """.trimIndent()
+            )
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun commitStagingCatalog() {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("categories", null, null)
+            db.execSQL("INSERT OR REPLACE INTO categories (id, type, name) SELECT id, type, name FROM categories_staging")
+            db.delete("streams", null, null)
+            db.execSQL(
+                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) " +
+                    "SELECT stream_id, type, name, category_id, icon_url, ext, search_name FROM streams_staging ORDER BY rowid ASC"
+            )
+            db.execSQL("DROP TABLE IF EXISTS categories_staging")
+            db.execSQL("DROP TABLE IF EXISTS streams_staging")
+            db.setTransactionSuccessful()
+            searchIndexVerified = true
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun discardStagingTables() {
+        try {
+            val db = writableDatabase
+            db.execSQL("DROP TABLE IF EXISTS categories_staging")
+            db.execSQL("DROP TABLE IF EXISTS streams_staging")
+        } catch (_: Throwable) {
+        }
+    }
+
     fun clearCatalog() {
         val db = writableDatabase
         db.beginTransaction()
@@ -177,6 +250,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             db.delete("categories", null, null)
             db.delete("streams", null, null)
             db.setTransactionSuccessful()
+            searchIndexVerified = false
         } finally {
             db.endTransaction()
         }
@@ -413,45 +487,52 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
-    private fun detectChannelQualityTier(rawName: String): Int {
-        val up = rawName.uppercase()
-        return when {
-            Regex("""(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 4
-            Regex("""(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 3
-            Regex("""(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 2
-            Regex("""(^|[^A-Z0-9])(SD|480P)([^A-Z0-9]|$)""").containsMatchIn(up) -> 1
-            else -> 0
-        }
-    }
+    private fun detectChannelQualityTier(rawName: String): Int =
+        Companion.detectChannelQualityTier(rawName)
 
-    private fun normalizeChannelBaseKey(rawName: String): String {
-        var s = rawName.uppercase()
-        s = s.replace(Regex("""\[(BR|PT|US|UK|ES|AR|L|D|FHD|HD|SD|4K|UHD|H265|HEVC|ALT)\]"""), " ")
-        s = s.replace(Regex("""\|\s*(BR|PT|US|UK|ES|AR)\s*\|"""), " ")
-        s = s.replace(Regex("""^(BR|PT|US|UK|ES|AR)\s*[:\-|]\s*"""), " ")
-        s = s.replace(
-            Regex("""(^|[^A-Z0-9])(4K|UHD|2160P|FULL\s*HD|FHD|1080P|HD|720P|SD|480P|H\.?265|HEVC|H\.?264|60FPS|ALT|BACKUP|OPC\s*\d*|OP\s*\d*|LEG|DUB)([^A-Z0-9]|$)"""),
-            " "
-        )
-        s = s.replace(Regex("""[¹²³\(\)\[\]\|\-_:]+"""), " ")
-        return s.replace(Regex("""\s+"""), " ").trim()
-    }
+    private fun normalizeChannelBaseKey(rawName: String): String =
+        Companion.normalizeChannelBaseKey(rawName)
 
-    fun getLiveStreamByIndex(categoryId: String?, zeroBasedIndex: Int): StreamItem? {
+    fun getLiveStreamByIndex(
+        categoryId: String?,
+        zeroBasedIndex: Int,
+        hideBlocked: Boolean = false,
+        preferredAffiliates: Map<String, String> = emptyMap(),
+        qualityFilter: Int = 0
+    ): StreamItem? {
         if (zeroBasedIndex < 0) return null
+        if (preferredAffiliates.isNotEmpty() || qualityFilter in 1..5) {
+            return getStreamsPaged(
+                type = StreamType.LIVE,
+                categoryId = categoryId,
+                query = "",
+                favoritesOnly = false,
+                hideBlocked = hideBlocked,
+                limit = 1,
+                offset = zeroBasedIndex,
+                preferredAffiliates = preferredAffiliates,
+                qualityFilter = qualityFilter
+            ).firstOrNull()
+        }
         val db = readableDatabase
         val args = ArrayList<String>()
-        val where = StringBuilder("WHERE type = ? ")
+        val where = StringBuilder("WHERE s.type = ? ")
         args.add(StreamType.LIVE)
         if (!categoryId.isNullOrBlank() && categoryId != "ALL") {
-            where.append("AND category_id = ? ")
+            where.append("AND s.category_id = ? ")
             args.add(categoryId)
         }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
         val sql = """
-            SELECT stream_id, name, type, category_id, icon_url, ext
-            FROM streams
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
             $where
-            ORDER BY rowid ASC
+            ORDER BY s.rowid ASC
             LIMIT 1 OFFSET $zeroBasedIndex
         """.trimIndent()
         db.rawQuery(sql, args.toTypedArray()).use { c ->
@@ -461,15 +542,42 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                     name = c.getString(1),
                     type = c.getString(2),
                     categoryId = c.getString(3),
-                    iconUrl = c.getString(4),
-                    containerExtension = c.getString(5)
+                    iconUrl = c.getString(4) ?: "",
+                    containerExtension = c.getString(5) ?: "",
+                    isFavorite = c.getInt(6) == 1
                 )
             }
         }
         return null
     }
 
-    fun getAdjacentLiveStream(currentStreamId: String, categoryId: String?, next: Boolean): StreamItem? {
+    fun getAdjacentLiveStream(
+        currentStreamId: String,
+        categoryId: String?,
+        next: Boolean,
+        hideBlocked: Boolean = false,
+        preferredAffiliates: Map<String, String> = emptyMap(),
+        qualityFilter: Int = 0
+    ): StreamItem? {
+        if (preferredAffiliates.isNotEmpty() || qualityFilter in 1..5) {
+            val visible = getStreamsPaged(
+                type = StreamType.LIVE,
+                categoryId = categoryId,
+                query = "",
+                favoritesOnly = false,
+                hideBlocked = hideBlocked,
+                limit = 10_000,
+                offset = 0,
+                preferredAffiliates = preferredAffiliates,
+                qualityFilter = qualityFilter
+            )
+            if (visible.isEmpty()) return null
+            val idx = visible.indexOfFirst { it.streamId == currentStreamId }
+            if (idx < 0) return if (next) visible.firstOrNull() else visible.lastOrNull()
+            val targetIdx = if (next) idx + 1 else idx - 1
+            return visible.getOrNull(targetIdx)
+        }
+
         val db = readableDatabase
         val currentRowId = db.rawQuery(
             "SELECT rowid FROM streams WHERE type = ? AND stream_id = ? LIMIT 1",
@@ -479,22 +587,28 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         if (currentRowId < 0) return null
 
         val args = ArrayList<String>()
-        val where = StringBuilder("WHERE type = ? ")
+        val where = StringBuilder("WHERE s.type = ? ")
         args.add(StreamType.LIVE)
         if (!categoryId.isNullOrBlank() && categoryId != "ALL") {
-            where.append("AND category_id = ? ")
+            where.append("AND s.category_id = ? ")
             args.add(categoryId)
+        }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
         }
         val op = if (next) ">" else "<"
         val order = if (next) "ASC" else "DESC"
-        where.append("AND rowid $op ? ")
+        where.append("AND s.rowid $op ? ")
         args.add(currentRowId.toString())
 
         val sql = """
-            SELECT stream_id, name, type, category_id, icon_url, ext
-            FROM streams
+            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
+                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            FROM streams s
+            LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
             $where
-            ORDER BY rowid $order
+            ORDER BY s.rowid $order
             LIMIT 1
         """.trimIndent()
 
@@ -505,8 +619,9 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                     name = c.getString(1),
                     type = c.getString(2),
                     categoryId = c.getString(3),
-                    iconUrl = c.getString(4),
-                    containerExtension = c.getString(5)
+                    iconUrl = c.getString(4) ?: "",
+                    containerExtension = c.getString(5) ?: "",
+                    isFavorite = c.getInt(6) == 1
                 )
             }
         }
@@ -706,24 +821,48 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         writableDatabase.update("streams", cv, "stream_id = ? AND type = ?", arrayOf(streamId, type))
     }
 
-    // --- Unified Global Search across Live TV, Movies, and Series ---
+    private fun ensureSearchIndexReady() {
+        if (searchIndexVerified) return
+        val hasEmpty = readableDatabase.rawQuery(
+            "SELECT 1 FROM streams WHERE search_name = '' LIMIT 1", null
+        ).use { it.moveToFirst() }
+        if (hasEmpty) {
+            synchronized(this) {
+                backfillSearchNames()
+            }
+        }
+        searchIndexVerified = true
+    }
+
+    // --- Unified Global Search across Live TV, Movies, and Series (accent-insensitive) ---
     fun searchGlobal(query: String, hideBlocked: Boolean, limit: Int = 80): List<StreamItem> {
-        val q = query.trim()
-        if (q.isBlank()) return emptyList()
-        val list = ArrayList<StreamItem>()
+        val normQuery = normalizeForSearch(query)
+        val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
+        if (tokens.isEmpty()) return emptyList()
+        ensureSearchIndexReady()
+
+        val list = ArrayList<StreamItem>(limit)
         val db = readableDatabase
-        val blockedClause = if (hideBlocked) "AND pb.category_id IS NULL " else ""
+        val args = ArrayList<String>()
+        val where = StringBuilder("WHERE 1=1 ")
+        for (t in tokens) {
+            where.append("AND instr(s.search_name, ?) > 0 ")
+            args.add(t)
+        }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
         val sql = """
             SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
                    CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
-            WHERE s.name LIKE ? $blockedClause
+            $where
             ORDER BY CASE s.type WHEN 'live' THEN 0 WHEN 'vod' THEN 1 ELSE 2 END, s.name COLLATE NOCASE ASC
             LIMIT $limit
         """.trimIndent()
-        db.rawQuery(sql, arrayOf("%$q%")).use { c ->
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
                 list.add(
                     StreamItem(
@@ -731,8 +870,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                         name = c.getString(1),
                         type = c.getString(2),
                         categoryId = c.getString(3),
-                        iconUrl = c.getString(4),
-                        containerExtension = c.getString(5),
+                        iconUrl = c.getString(4) ?: "",
+                        containerExtension = c.getString(5) ?: "",
                         isFavorite = c.getInt(6) == 1
                     )
                 )
@@ -741,46 +880,57 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
-    // --- Smart Search Autocomplete Suggestions (prefix & word-start prioritized, deduplicated) ---
+    // --- Smart Search Autocomplete Suggestions (accent-insensitive, prefix & word-start prioritized) ---
     fun getSearchSuggestions(
         query: String,
         typeFilter: String?,
         hideBlocked: Boolean,
         limit: Int = 10
     ): List<Pair<String, String>> {
-        val q = query.trim()
-        if (q.length < 2) return emptyList()
+        val normQuery = normalizeForSearch(query)
+        val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
+        if (normQuery.length < 2 || tokens.isEmpty()) return emptyList()
+        ensureSearchIndexReady()
+
         val db = readableDatabase
-        val blockedClause = if (hideBlocked) "AND pb.category_id IS NULL " else ""
-        val typeClause = if (!typeFilter.isNullOrBlank()) "AND s.type = ? " else ""
+        val args = ArrayList<String>()
+        args.add(normQuery)
+        args.add(" ${tokens[0]}")
+
+        val where = StringBuilder("WHERE 1=1 ")
+        for (t in tokens) {
+            where.append("AND instr(s.search_name, ?) > 0 ")
+            args.add(t)
+        }
+        if (!typeFilter.isNullOrBlank()) {
+            where.append("AND s.type = ? ")
+            args.add(typeFilter)
+        }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
         val sql = """
             SELECT s.name, s.type,
                    CASE
-                       WHEN LOWER(s.name) LIKE LOWER(?) THEN 0
-                       WHEN LOWER(s.name) LIKE LOWER(?) THEN 1
+                       WHEN instr(s.search_name, ?) = 1 THEN 0
+                       WHEN instr(s.search_name, ?) > 0 THEN 1
                        ELSE 2
                    END AS rank_score
             FROM streams s
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
-            WHERE s.name LIKE ? $typeClause$blockedClause
+            $where
             ORDER BY rank_score ASC, LENGTH(s.name) ASC, s.name COLLATE NOCASE ASC
             LIMIT ${limit * 4}
         """.trimIndent()
-        val args = ArrayList<String>()
-        args.add("$q%")
-        args.add("% $q%")
-        args.add("%$q%")
-        if (!typeFilter.isNullOrBlank()) args.add(typeFilter)
 
         val out = ArrayList<Pair<String, String>>(limit)
         val seenKeys = HashSet<String>()
-        val cleanRegex = Regex("""\s*(?:\b(?:FHD|UHD|4K|HD|SD|H265|HEVC|BR|PT|LEG|DUB|DUAL)\b|\[[^\]]*\]|\([^)]*\)|\|.*$)""", RegexOption.IGNORE_CASE)
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext() && out.size < limit) {
                 val rawName = c.getString(0)?.trim().orEmpty()
                 val type = c.getString(1).orEmpty()
                 if (rawName.isBlank()) continue
-                val cleanDisplay = rawName.replace(cleanRegex, "").replace(Regex("\\s+"), " ").trim().ifBlank { rawName }
+                val cleanDisplay = MULTI_SPACE_RE.replace(SUGGESTION_CLEAN_RE.replace(rawName, ""), " ").trim().ifBlank { rawName }
                 val key = "${type}:${cleanDisplay.lowercase()}"
                 if (seenKeys.add(key)) {
                     out.add(cleanDisplay to type)
@@ -1000,14 +1150,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val tokens = normQuery.split(" ").filter { it.isNotEmpty() }
         if (tokens.isEmpty()) return emptyList()
 
-        val hasEmpty = readableDatabase.rawQuery(
-            "SELECT 1 FROM streams WHERE search_name = '' LIMIT 1", null
-        ).use { it.moveToFirst() }
-        if (hasEmpty) {
-            synchronized(this) {
-                backfillSearchNames()
-            }
-        }
+        ensureSearchIndexReady()
 
         val db = readableDatabase
         val args = ArrayList<String>()
@@ -1064,23 +1207,60 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return list
     }
 
-    fun normalizeForSearch(input: String): String {
-        if (input.isBlank()) return ""
-        val nfd = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
-        val sb = StringBuilder(nfd.length)
-        var lastSpace = true
-        for (ch in nfd) {
-            val type = Character.getType(ch)
-            if (type == Character.NON_SPACING_MARK.toInt()) continue
-            val low = ch.lowercaseChar()
-            if (low.isLetterOrDigit()) {
-                sb.append(low)
-                lastSpace = false
-            } else if (!lastSpace) {
-                sb.append(' ')
-                lastSpace = true
+    fun normalizeForSearch(input: String): String = Companion.normalizeForSearch(input)
+
+    companion object {
+        private val TIER_4K_RE = Regex("""(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)""")
+        private val TIER_FHD_RE = Regex("""(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)""")
+        private val TIER_HD_RE = Regex("""(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)""")
+        private val TIER_SD_RE = Regex("""(^|[^A-Z0-9])(SD|480P)([^A-Z0-9]|$)""")
+        private val BASE_BRACKET_RE = Regex("""\[(BR|PT|US|UK|ES|AR|L|D|FHD|HD|SD|4K|UHD|H265|HEVC|ALT)\]""")
+        private val BASE_PIPE_RE = Regex("""\|\s*(BR|PT|US|UK|ES|AR)\s*\|""")
+        private val BASE_PREFIX_RE = Regex("""^(BR|PT|US|UK|ES|AR)\s*[:\-|]\s*""")
+        private val BASE_TAG_RE = Regex("""(?<![A-Z0-9])(4K|UHD|2160P|FULL\s*HD|FHD|1080P|HD|720P|SD|480P|H\.?265|HEVC|H\.?264|60FPS|ALT|BACKUP|OPC\s*\d*|OP\s*\d*|LEG|DUB)(?![A-Z0-9])""")
+        private val BASE_SYM_RE = Regex("""[¹²³\(\)\[\]\|\-_:]+""")
+        private val MULTI_SPACE_RE = Regex("""\s+""")
+        private val SUGGESTION_CLEAN_RE = Regex("""\s*(?:\b(?:FHD|UHD|4K|HD|SD|H265|HEVC|BR|PT|LEG|DUB|DUAL)\b|\[[^\]]*\]|\([^)]*\)|\|.*$)""", RegexOption.IGNORE_CASE)
+
+        internal fun detectChannelQualityTier(rawName: String): Int {
+            val up = rawName.uppercase()
+            return when {
+                TIER_4K_RE.containsMatchIn(up) -> 4
+                TIER_FHD_RE.containsMatchIn(up) -> 3
+                TIER_HD_RE.containsMatchIn(up) -> 2
+                TIER_SD_RE.containsMatchIn(up) -> 1
+                else -> 0
             }
         }
-        return sb.toString().trim()
+
+        internal fun normalizeChannelBaseKey(rawName: String): String {
+            var s = rawName.uppercase()
+            s = BASE_BRACKET_RE.replace(s, " ")
+            s = BASE_PIPE_RE.replace(s, " ")
+            s = BASE_PREFIX_RE.replace(s, " ")
+            s = BASE_TAG_RE.replace(s, " ")
+            s = BASE_SYM_RE.replace(s, " ")
+            return MULTI_SPACE_RE.replace(s, " ").trim()
+        }
+
+        internal fun normalizeForSearch(input: String): String {
+            if (input.isBlank()) return ""
+            val nfd = java.text.Normalizer.normalize(input, java.text.Normalizer.Form.NFD)
+            val sb = StringBuilder(nfd.length)
+            var lastSpace = true
+            for (ch in nfd) {
+                val type = Character.getType(ch)
+                if (type == Character.NON_SPACING_MARK.toInt()) continue
+                val low = ch.lowercaseChar()
+                if (low.isLetterOrDigit()) {
+                    sb.append(low)
+                    lastSpace = false
+                } else if (!lastSpace) {
+                    sb.append(' ')
+                    lastSpace = true
+                }
+            }
+            return sb.toString().trim()
+        }
     }
 }

@@ -9,7 +9,6 @@ import android.content.res.Configuration
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioManager
-import android.media.audiofx.DynamicsProcessing
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -24,7 +23,6 @@ import android.widget.TextView
 import android.view.LayoutInflater
 import android.view.ViewGroup
 import android.widget.SeekBar
-import android.widget.Toast
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -67,15 +65,14 @@ class PlayerActivity : AppCompatActivity() {
 
     private var libVlc: LibVLC? = null
     private var vlcPlayer: VlcMediaPlayer? = null
-    private var vlcPlayer2: VlcMediaPlayer? = null
-    private var secondScreenAudioActive = false
     private var isTouchLocked = false
     private val speedSteps = floatArrayOf(0.75f, 1.0f, 1.25f, 1.5f, 2.0f)
     private var speedIdx = 1
     private var streamInfoJob: Job? = null
-    private var audioLimiter: DynamicsProcessing? = null
     private var audioFocusRequest: AudioFocusRequest? = null
     private var currentNextEpg: EpgProgram? = null
+    private var epgLoadJob: Job? = null
+    private var hideBlocked: Boolean = false
 
     private val srtPickerLauncher = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
@@ -117,7 +114,13 @@ class PlayerActivity : AppCompatActivity() {
     private var pauseInfoJob: Job? = null
     private var lastBackPressMs: Long = 0L
     private var aspectModeIdx: Int = 0
-    private val aspectModes = arrayOf("Padrão" to null, "16:9" to "16:9", "Preencher (Zoom)" to "FILL", "4:3" to "4:3")
+    private val aspectModes = arrayOf(
+        "Automático" to VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT,
+        "Preencher (Zoom)" to VlcMediaPlayer.ScaleType.SURFACE_FILL,
+        "16:9" to VlcMediaPlayer.ScaleType.SURFACE_16_9,
+        "4:3" to VlcMediaPlayer.ScaleType.SURFACE_4_3,
+        "Original" to VlcMediaPlayer.ScaleType.SURFACE_ORIGINAL
+    )
 
     // Series next-episode playlist
     private var epIds: ArrayList<String> = arrayListOf()
@@ -125,14 +128,17 @@ class PlayerActivity : AppCompatActivity() {
     private var epExts: ArrayList<String> = arrayListOf()
     private var epIndex: Int = -1
 
-    private var resizeIdx = 0
+    override fun attachBaseContext(newBase: Context) {
+        super.attachBaseContext(ThemeUtils.wrapContextWithFontScale(newBase))
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         binding = ActivityPlayerBinding.inflate(layoutInflater)
         setContentView(binding.root)
-        db = IptvDatabase(this)
+        db = (application as StreamXApp).database
         prefs = PrefsManager(this)
+        hideBlocked = intent.getBooleanExtra("hide_blocked", prefs.hasParentalPin())
 
         hideSystemBars()
 
@@ -181,33 +187,19 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.btnTracks.setOnClickListener { showAudioTracksDialog() }
         binding.btnSubtitles.setOnClickListener { showSubtitleTracksDialog() }
-        binding.btnSecondSwapAudio.setOnClickListener { toggleMultiViewAudio() }
-        binding.btnSecondClose.setOnClickListener { closeMultiView() }
         binding.btnLockScreen.setOnClickListener { setTouchLocked(true) }
         binding.btnMoreOptions.setOnClickListener { togglePlayerOptionsDrawer() }
         binding.btnCloseOptDrawer.setOnClickListener { closePlayerOptionsDrawer() }
         binding.optNightMode.setOnClickListener {
-            val next = if (prefs.getAudioLevelerMode() == 3) 1 else 3
+            val next = if (prefs.getAudioLevelerMode() == 3) 2 else 3
             prefs.setAudioLevelerMode(next)
-            applyAudioLimiter()
             refreshPlayerOptionsLabels()
             showHudBadge(if (next == 3) "🌙 Modo Noturno Ativado" else "Modo Noturno Desligado")
+            reloadPlayerAtCurrentPosition()
         }
         binding.optAspectRatio.setOnClickListener {
-            aspectModeIdx = (aspectModeIdx + 1) % aspectModes.size
-            val (label, ratio) = aspectModes[aspectModeIdx]
-            val mp = vlcPlayer
-            if (mp != null) {
-                if (ratio == "FILL") {
-                    mp.aspectRatio = null
-                    mp.scale = 1.25f
-                } else {
-                    mp.scale = 0f
-                    mp.aspectRatio = ratio
-                }
-            }
+            cycleAspectRatio(showOverlay = false)
             refreshPlayerOptionsLabels()
-            showHudBadge("Proporção: $label")
         }
         binding.optAudioTracks.setOnClickListener {
             closePlayerOptionsDrawer()
@@ -690,6 +682,14 @@ class PlayerActivity : AppCompatActivity() {
                         togglePlayPause()
                         return true
                     }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        setPlaying(true)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        setPlaying(false)
+                        return true
+                    }
                 }
             } else if (streamType != StreamType.LIVE && !epDrawerOpen && !optDrawerOpen) {
                 val overlayFocused = isOverlayFocused()
@@ -732,6 +732,14 @@ class PlayerActivity : AppCompatActivity() {
                         togglePlayPause()
                         return true
                     }
+                    KeyEvent.KEYCODE_MEDIA_PLAY -> {
+                        setPlaying(true)
+                        return true
+                    }
+                    KeyEvent.KEYCODE_MEDIA_PAUSE -> {
+                        setPlaying(false)
+                        return true
+                    }
                 }
             }
         }
@@ -756,9 +764,7 @@ class PlayerActivity : AppCompatActivity() {
             focused.id == binding.btnNextEpNow.id ||
             focused.id == binding.btnNextEpCancel.id ||
             focused.id == binding.btnLockScreen.id ||
-            focused.id == binding.btnSpeed.id ||
-            focused.id == binding.btnSecondSwapAudio.id ||
-            focused.id == binding.btnSecondClose.id
+            focused.id == binding.btnSpeed.id
     }
 
     private fun formatDeltaShort(deltaMs: Long): String {
@@ -832,25 +838,26 @@ class PlayerActivity : AppCompatActivity() {
         showOverlayTemporarily()
     }
 
-    private fun seekBy(deltaMs: Long) {
-        queueNetflixSeek(if (deltaMs >= 0L) 1 else -1, abs(deltaMs), immediateCommit = false)
-    }
-
     private fun updatePlayPauseIcons(playing: Boolean) {
         val icon = if (playing) "⏸" else "▶"
         binding.btnPlayPause.text = icon
     }
 
-    private fun togglePlayPause() {
+    private fun setPlaying(play: Boolean) {
         val mp = vlcPlayer ?: return
-        if (mp.isPlaying) {
-            mp.pause()
-            updatePlayPauseIcons(false)
-        } else {
-            mp.play()
+        if (play) {
+            if (!mp.isPlaying) mp.play()
             updatePlayPauseIcons(true)
+        } else {
+            if (mp.isPlaying) mp.pause()
+            updatePlayPauseIcons(false)
         }
         showOverlayTemporarily()
+    }
+
+    private fun togglePlayPause() {
+        val mp = vlcPlayer ?: return
+        setPlaying(!mp.isPlaying)
     }
 
     private fun formatDelaySec(delayUs: Long): String {
@@ -916,6 +923,7 @@ class PlayerActivity : AppCompatActivity() {
         } else -1
         val levelerIdx = labels.size
         val curLev = when (prefs.getAudioLevelerMode()) {
+            3 -> "Modo Noturno (Voz)"
             2 -> "Forte (Anti-Pico)"
             1 -> "Suave"
             else -> "Desativado"
@@ -950,15 +958,16 @@ class PlayerActivity : AppCompatActivity() {
                         reloadPlayerAtCurrentPosition()
                     }
                     which == levelerIdx -> {
-                        val nextMode = (prefs.getAudioLevelerMode() + 1) % 3
+                        val nextMode = (prefs.getAudioLevelerMode() + 1) % 4
                         prefs.setAudioLevelerMode(nextMode)
-                        applyAudioLimiter()
                         val lbl = when (nextMode) {
+                            3 -> "Modo Noturno (Voz)"
                             2 -> "Anti-Pico Forte"
                             1 -> "Normalizador Suave"
                             else -> "Desativado"
                         }
                         showHudBadge("Áudio: $lbl")
+                        reloadPlayerAtCurrentPosition()
                     }
                     which == syncBaseIdx -> {
                         val next = mp.audioDelay - 500_000L
@@ -1152,7 +1161,17 @@ class PlayerActivity : AppCompatActivity() {
 
         lifecycleScope.launch {
             val channels = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 250, 0)
+                db.getStreamsPaged(
+                    type = StreamType.LIVE,
+                    categoryId = categoryId,
+                    query = "",
+                    favoritesOnly = false,
+                    hideBlocked = hideBlocked,
+                    limit = 1000,
+                    offset = 0,
+                    preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                    qualityFilter = prefs.getLiveQualityFilter()
+                )
             }
             binding.tvDrawerHeader.text = "${categoryName.uppercase()} • ${channels.size} CANAIS"
             binding.rvQuickChannels.adapter = QuickChannelAdapter(
@@ -1221,37 +1240,22 @@ class PlayerActivity : AppCompatActivity() {
         return activeUrl().endsWith(".m3u8", ignoreCase = true)
     }
 
-    private fun updateProtocolButton() {
-        // Protocol indicator shown inside Mais opções menu
-    }
-
-    private fun cycleAspectRatio() {
-        resizeIdx = (resizeIdx + 1) % 3
-        val label = when (resizeIdx) {
-            1 -> {
-                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_FILL
-                "Preencher tela"
-            }
-            2 -> {
-                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_16_9
-                "16:9 fixo"
-            }
-            else -> {
-                vlcPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                "Ajuste automático"
-            }
+    private fun cycleAspectRatio(showOverlay: Boolean = true) {
+        aspectModeIdx = (aspectModeIdx + 1) % aspectModes.size
+        val (label, scaleType) = aspectModes[aspectModeIdx]
+        vlcPlayer?.let { mp ->
+            mp.aspectRatio = null
+            mp.scale = 0f
+            mp.videoScale = scaleType
+            mp.updateVideoSurfaces()
         }
         showHudBadge("Tela: $label")
-        showOverlayTemporarily()
+        if (showOverlay) showOverlayTemporarily()
     }
 
     private fun showMoreOptionsDialog() {
         val isLive = streamType == StreamType.LIVE
-        val aspectLabel = when (resizeIdx) {
-            1 -> "Preencher"
-            2 -> "16:9"
-            else -> "Automático"
-        }
+        val aspectLabel = aspectModes[aspectModeIdx].first
         val items = mutableListOf<String>()
         val actions = mutableListOf<() -> Unit>()
 
@@ -1290,12 +1294,9 @@ class PlayerActivity : AppCompatActivity() {
         reconnectJob?.cancel()
         cancelNextEpisodeCountdown(dismissed = false)
         streamInfoJob?.cancel()
-        closeMultiView()
-        releaseAudioLimiter()
         reconnectAttempts = 0
         triedFallback = !triedFallback
         val nowHls = isCurrentlyUsingHls()
-        updateProtocolButton()
         AppToast.show(this@PlayerActivity, if (nowHls) "Alternando para HLS..." else "Alternando para MPEG-TS...", longDuration = false)
         playUrlInVlc(activeUrl())
         showOverlayTemporarily()
@@ -1347,7 +1348,15 @@ class PlayerActivity : AppCompatActivity() {
         if (typed == null || typed <= 0) return
 
         lifecycleScope.launch {
-            val target = withContext(Dispatchers.IO) { db.getLiveStreamByIndex(categoryId, typed - 1) }
+            val target = withContext(Dispatchers.IO) {
+                db.getLiveStreamByIndex(
+                    categoryId = categoryId,
+                    zeroBasedIndex = typed - 1,
+                    hideBlocked = hideBlocked,
+                    preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                    qualityFilter = prefs.getLiveQualityFilter()
+                )
+            }
             if (target != null) {
                 switchToLiveStream(target)
             } else {
@@ -1359,7 +1368,14 @@ class PlayerActivity : AppCompatActivity() {
     private fun zapChannel(next: Boolean) {
         lifecycleScope.launch {
             val adjacent = withContext(Dispatchers.IO) {
-                db.getAdjacentLiveStream(currentStreamId, categoryId, next)
+                db.getAdjacentLiveStream(
+                    currentStreamId = currentStreamId,
+                    categoryId = categoryId,
+                    next = next,
+                    hideBlocked = hideBlocked,
+                    preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                    qualityFilter = prefs.getLiveQualityFilter()
+                )
             } ?: return@launch
             switchToLiveStream(adjacent, debounceTune = true)
         }
@@ -1369,6 +1385,7 @@ class PlayerActivity : AppCompatActivity() {
         val creds = prefs.getCredentials() ?: return
         reconnectJob?.cancel()
         zapTuneJob?.cancel()
+        epgLoadJob?.cancel()
         reconnectAttempts = 0
         binding.tvReconnectStatus.visibility = View.GONE
 
@@ -1381,7 +1398,6 @@ class PlayerActivity : AppCompatActivity() {
 
         binding.tvPlayerTitle.text = item.name
         binding.epgOverlayBox.visibility = View.GONE
-        updateProtocolButton()
         refreshFavoriteButton()
         showOverlayTemporarily()
         currentFocus?.clearFocus()
@@ -1619,18 +1635,32 @@ class PlayerActivity : AppCompatActivity() {
         releasePlayer()
     }
 
+    override fun onDestroy() {
+        playerClockJob?.cancel()
+        releasePlayer()
+        super.onDestroy()
+    }
+
     private fun saveCurrentWatchPosition() {
         val mp = vlcPlayer ?: return
         if (streamType == StreamType.LIVE || currentStreamId.isBlank()) return
-        val pos = mp.time
-        val dur = mp.length
-        if (pos > 0L) {
-            db.saveWatchPosition(currentStreamId, streamType, pos, dur)
-            if (streamType == StreamType.SERIES && seriesId.isNotBlank()) {
-                db.saveWatchPosition(seriesId, StreamType.SERIES, pos, dur)
-                if (dur > 0L && pos >= (dur * 0.90).toLong()) {
-                    db.markEpisodeWatched(currentStreamId, seriesId)
+        val pos = try { mp.time } catch (_: Throwable) { 0L }
+        val dur = try { mp.length } catch (_: Throwable) { 0L }
+        if (pos <= 0L) return
+        val targetStreamId = currentStreamId
+        val targetType = streamType
+        val targetSeriesId = seriesId
+        val app = application as StreamXApp
+        app.ioScope.launch {
+            try {
+                db.saveWatchPosition(targetStreamId, targetType, pos, dur)
+                if (targetType == StreamType.SERIES && targetSeriesId.isNotBlank()) {
+                    db.saveWatchPosition(targetSeriesId, StreamType.SERIES, pos, dur)
+                    if (dur > 0L && pos >= (dur * 0.90).toLong()) {
+                        db.markEpisodeWatched(targetStreamId, targetSeriesId)
+                    }
                 }
+            } catch (_: Throwable) {
             }
         }
     }
@@ -1677,7 +1707,6 @@ class PlayerActivity : AppCompatActivity() {
         val app = application as StreamXApp
         val isLive = streamType == StreamType.LIVE
 
-        updateProtocolButton()
         val decTag = if (prefs.isSoftwareVideoDecoder()) "SW" else "HW"
         val sleepMin = app.getSleepRemainingMinutes()
         val sleepTag = if (sleepMin > 0) " • ⏱ ${sleepMin}m" else ""
@@ -1779,8 +1808,15 @@ class PlayerActivity : AppCompatActivity() {
                     if (isLive) {
                         handleLiveDropOrError()
                     } else if (streamType == StreamType.SERIES) {
-                        if (seriesId.isNotBlank()) {
-                            db.markEpisodeWatched(currentStreamId, seriesId)
+                        val finishedStreamId = currentStreamId
+                        val finishedSeriesId = seriesId
+                        if (finishedSeriesId.isNotBlank() && finishedStreamId.isNotBlank()) {
+                            (application as StreamXApp).ioScope.launch {
+                                try {
+                                    db.markEpisodeWatched(finishedStreamId, finishedSeriesId)
+                                } catch (_: Throwable) {
+                                }
+                            }
                         }
                         if (epIndex >= 0 && epIndex + 1 < epIds.size && !nextEpCountdownDismissed) {
                             startNextEpisodeCountdown()
@@ -1804,7 +1840,6 @@ class PlayerActivity : AppCompatActivity() {
 
         libVlc = vlc
         vlcPlayer = mp
-        applyAudioLimiter()
 
         if (!isLive && currentStreamId.isNotBlank()) {
             lifecycleScope.launch {
@@ -1853,7 +1888,6 @@ class PlayerActivity : AppCompatActivity() {
     private fun handleLiveDropOrError() {
         if (!triedFallback && fallbackUrl.isNotBlank()) {
             triedFallback = true
-            updateProtocolButton()
             binding.tvReconnectStatus.text = if (isCurrentlyUsingHls()) "Alternando para HLS..." else "Alternando para MPEG-TS..."
             binding.tvReconnectStatus.visibility = View.VISIBLE
             playUrlInVlc(fallbackUrl)
@@ -2011,6 +2045,13 @@ class PlayerActivity : AppCompatActivity() {
         vodProgressJob?.cancel()
         reconnectJob?.cancel()
         scrubCommitJob?.cancel()
+        zapTuneJob?.cancel()
+        pauseInfoJob?.cancel()
+        skipIntroHideJob?.cancel()
+        nextEpCountdownJob?.cancel()
+        streamInfoJob?.cancel()
+        numberInputJob?.cancel()
+        epgLoadJob?.cancel()
         scrubPendingTargetMs = -1L
         userSeekingVod = false
         vlcPlayer?.let { mp ->
@@ -2045,9 +2086,12 @@ class PlayerActivity : AppCompatActivity() {
             binding.epgOverlayBox.visibility = View.VISIBLE
         }
         bindEpgUi(repo.getCachedEpg(streamId, chName))
-        lifecycleScope.launch {
+        epgLoadJob?.cancel()
+        epgLoadJob = lifecycleScope.launch {
             val epg = repo.getShortEpgNowNext(creds, streamId, chName)
-            bindEpgUi(epg)
+            if (currentStreamId == streamId) {
+                bindEpgUi(epg)
+            }
         }
     }
 
@@ -2161,134 +2205,5 @@ class PlayerActivity : AppCompatActivity() {
                 delay(1000)
             }
         }
-    }
-
-    private fun openMultiViewPicker() {
-        if (vlcPlayer2 != null) {
-            closeMultiView()
-            return
-        }
-        lifecycleScope.launch {
-            val channels = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(StreamType.LIVE, categoryId, "", false, false, 120, 0)
-            }.filter { it.streamId != currentStreamId }
-            if (channels.isEmpty()) {
-                AppToast.show(this@PlayerActivity, "Nenhum outro canal nesta categoria.", longDuration = false)
-                return@launch
-            }
-            val names = channels.map { it.name }.toTypedArray()
-            AlertDialog.Builder(this@PlayerActivity)
-                .setTitle("Multi-Tela — Escolha o 2º Canal")
-                .setItems(names) { _, which ->
-                    channels.getOrNull(which)?.let { startMultiViewChannel(it) }
-                }
-                .setNegativeButton("Cancelar", null)
-                .show()
-        }
-    }
-
-    private fun startMultiViewChannel(ch: StreamItem) {
-        val vlc = libVlc ?: return
-        val c = prefs.getCredentials() ?: return
-        closeMultiView()
-        val url = c.buildStreamUrl(ch, preferHls = prefs.isPreferHlsLive())
-        val mp2 = VlcMediaPlayer(vlc)
-        mp2.attachViews(binding.vlcVideoLayout2, null, false, false)
-        val cacheMs = (application as StreamXApp).getCacheMs(true)
-        val media = Media(vlc, Uri.parse(url)).apply {
-            setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
-            addOption(":network-caching=$cacheMs")
-            addOption(":live-caching=$cacheMs")
-            addOption(":http-reconnect")
-            addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
-        }
-        mp2.media = media
-        media.release()
-        mp2.setVolume(0)
-        mp2.play()
-        vlcPlayer2 = mp2
-        secondScreenAudioActive = false
-        binding.tvSecondChannelName.text = ch.name
-        binding.btnSecondSwapAudio.text = "🔇"
-        binding.secondScreenContainer.visibility = View.VISIBLE
-        AppToast.show(this@PlayerActivity, "Multi-Tela: ${ch.name} (mudo). Toque em 🔇 para alternar o áudio.", longDuration = false)
-    }
-
-    private fun toggleMultiViewAudio() {
-        val mp1 = vlcPlayer ?: return
-        val mp2 = vlcPlayer2 ?: return
-        secondScreenAudioActive = !secondScreenAudioActive
-        if (secondScreenAudioActive) {
-            mp1.setVolume(0)
-            mp2.setVolume(100)
-            binding.btnSecondSwapAudio.text = "🔊"
-            showHudBadge("Áudio: 2ª Tela")
-        } else {
-            mp2.setVolume(0)
-            mp1.setVolume(100)
-            binding.btnSecondSwapAudio.text = "🔇"
-            showHudBadge("Áudio: Tela Principal")
-        }
-    }
-
-    private fun closeMultiView() {
-        vlcPlayer2?.let { mp2 ->
-            try {
-                mp2.stop()
-                mp2.detachViews()
-                mp2.release()
-            } catch (_: Throwable) {
-            }
-        }
-        vlcPlayer2 = null
-        secondScreenAudioActive = false
-        vlcPlayer?.setVolume(100)
-        binding.secondScreenContainer.visibility = View.GONE
-    }
-
-    private fun applyAudioLimiter() {
-        // Disabled global DynamicsProcessing(session=0): mutes AC3/EAC3 VOD audio on many Android TV Box HALs.
-        // Volume leveling is already handled cleanly inside LibVLC when enabled.
-        releaseAudioLimiter()
-        return
-        val mode = prefs.getAudioLevelerMode()
-        if (mode <= 0 || Build.VERSION.SDK_INT < Build.VERSION_CODES.P) return
-        try {
-            val cfg = DynamicsProcessing.Config.Builder(
-                DynamicsProcessing.VARIANT_FAVOR_FREQUENCY_RESOLUTION,
-                2,
-                false, 0,
-                false, 0,
-                false, 0,
-                true
-            ).build()
-            val dp = DynamicsProcessing(0, 0, cfg)
-            val thresholdDb = if (mode == 2) -10f else -5f
-            val ratio = if (mode == 2) 10f else 4f
-            val limiter = DynamicsProcessing.Limiter(
-                true,
-                true,
-                0,
-                5f,
-                150f,
-                ratio,
-                thresholdDb,
-                0f
-            )
-            dp.setLimiterAllChannelsTo(limiter)
-            dp.enabled = true
-            audioLimiter = dp
-        } catch (_: Throwable) {
-            releaseAudioLimiter()
-        }
-    }
-
-    private fun releaseAudioLimiter() {
-        try {
-            audioLimiter?.enabled = false
-            audioLimiter?.release()
-        } catch (_: Throwable) {
-        }
-        audioLimiter = null
     }
 }

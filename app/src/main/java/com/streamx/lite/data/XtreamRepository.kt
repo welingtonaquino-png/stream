@@ -215,11 +215,12 @@ class XtreamRepository(
         creds: Credentials,
         onProgress: (String) -> Unit
     ): Result<Unit> = withContext(Dispatchers.IO) {
+        db.prepareStagingTables()
         try {
-            epgCache.evictAll()
-            db.clearCatalog()
             if (creds.isM3u) {
                 syncM3u(creds.cleanServer, onProgress)
+                db.commitStagingCatalog()
+                epgCache.evictAll()
                 return@withContext Result.success(Unit)
             }
 
@@ -238,8 +239,11 @@ class XtreamRepository(
             onProgress("Sincronizando Séries...")
             streamItems(creds.apiUrl("get_series"), StreamType.SERIES)
 
+            db.commitStagingCatalog()
+            epgCache.evictAll()
             Result.success(Unit)
         } catch (e: Exception) {
+            db.discardStagingTables()
             Result.failure(e)
         }
     }
@@ -251,7 +255,7 @@ class XtreamRepository(
             val stream = resp.body?.byteStream() ?: return
             val sqlDb = db.writableDatabase
             val stmt: SQLiteStatement = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO categories (id, type, name) VALUES (?, ?, ?)"
+                "INSERT OR REPLACE INTO categories_staging (id, type, name) VALUES (?, ?, ?)"
             )
             sqlDb.beginTransaction()
             try {
@@ -300,7 +304,7 @@ class XtreamRepository(
             val stream = resp.body?.byteStream() ?: return
             val sqlDb = db.writableDatabase
             val stmt: SQLiteStatement = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
             )
             sqlDb.beginTransaction()
             try {
@@ -383,8 +387,9 @@ class XtreamRepository(
                                 if (listings == null || listings.size() == 0) {
                                     EpgNowNext(null, null)
                                 } else {
-                                    val nowProg = parseEpgItem(listings[0].asJsonObject)
-                                    val nextProg = if (listings.size() > 1) parseEpgItem(listings[1].asJsonObject) else null
+                                    val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                    val nowProg = parseEpgItem(listings[0].asJsonObject, fmt)
+                                    val nextProg = if (listings.size() > 1) parseEpgItem(listings[1].asJsonObject, fmt) else null
                                     EpgNowNext(nowProg, nextProg)
                                 }
                             }
@@ -394,9 +399,7 @@ class XtreamRepository(
                     }
                 }
 
-                val resolvedName = channelName.ifBlank {
-                    db.getStreamById(streamId, StreamType.LIVE)?.name.orEmpty()
-                }
+                val resolvedName = preResolvedName
                 val familyKey = if (resolvedName.isNotBlank()) XmltvEpgFallback.getNetworkFamilyKey(resolvedName) else null
 
                 // Share real provider EPG across affiliates of the same network family (e.g. Globo / NSC / RBS / SBT / Record / Band)
@@ -443,9 +446,10 @@ class XtreamRepository(
                             if (listings == null) {
                                 emptyList()
                             } else {
-                                val list = ArrayList<EpgProgram>()
+                                val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                                val list = ArrayList<EpgProgram>(listings.size())
                                 for (el in listings) {
-                                    parseEpgItem(el.asJsonObject)?.let { list.add(it) }
+                                    parseEpgItem(el.asJsonObject, fmt)?.let { list.add(it) }
                                 }
                                 list
                             }
@@ -475,7 +479,7 @@ class XtreamRepository(
             emptyList()
         }
 
-    private fun parseEpgItem(obj: JsonObject): EpgProgram? {
+    private fun parseEpgItem(obj: JsonObject, fmt: SimpleDateFormat): EpgProgram? {
         val rawTitle = obj.get("title")?.asString ?: return null
         val title = decodeBase64Safe(rawTitle).ifBlank { return null }
         val desc = decodeBase64Safe(obj.get("description")?.asString.orEmpty())
@@ -483,7 +487,6 @@ class XtreamRepository(
         val endSec = obj.get("stop_timestamp")?.asString?.toLongOrNull() ?: 0L
         val startMs = startSec * 1000L
         val endMs = endSec * 1000L
-        val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
         val startLabel = if (startMs > 0L) fmt.format(Date(startMs)) else ""
         val endLabel = if (endMs > 0L) fmt.format(Date(endMs)) else ""
         return EpgProgram(title, desc, startMs, endMs, startLabel, endLabel)
@@ -620,15 +623,6 @@ class XtreamRepository(
         }
     }
 
-    private fun extractM3uAttr(line: String, attr: String): String {
-        val key = "$attr=\""
-        val start = line.indexOf(key, ignoreCase = true)
-        if (start < 0) return ""
-        val valStart = start + key.length
-        val end = line.indexOf('"', valStart)
-        return if (end > valStart) line.substring(valStart, end).trim() else ""
-    }
-
     private fun syncM3u(m3uUrl: String, onProgress: (String) -> Unit) {
         onProgress("Baixando lista M3U...")
         executeM3uRequest(m3uUrl).use { resp ->
@@ -637,10 +631,10 @@ class XtreamRepository(
 
             val sqlDb = db.writableDatabase
             val catStmt = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO categories (id, type, name) VALUES (?, ?, ?)"
+                "INSERT OR REPLACE INTO categories_staging (id, type, name) VALUES (?, ?, ?)"
             )
             val streamStmt = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
             )
             val seenCats = HashSet<String>()
             var totalCount = 0
@@ -670,11 +664,7 @@ class XtreamRepository(
                             hasExtInf = true
                         } else if (!line.startsWith("#") && (line.startsWith("http://") || line.startsWith("https://"))) {
                             val name = if (hasExtInf && pendingName.isNotBlank()) pendingName else "Stream ${totalCount + 1}"
-                            val lower = line.lowercase()
-                            val isVod = lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".avi") ||
-                                lower.contains("/movie/") || pendingGroup.contains("filme", ignoreCase = true) ||
-                                pendingGroup.contains("vod", ignoreCase = true)
-                            val type = if (isVod) StreamType.VOD else StreamType.LIVE
+                            val type = detectM3uStreamType(line, pendingGroup)
                             val catName = if (hasExtInf) pendingGroup else "Geral"
                             val catId = "m3u_${type}_${catName.lowercase().hashCode()}"
 
@@ -686,12 +676,7 @@ class XtreamRepository(
                                 catStmt.executeInsert()
                             }
 
-                            val ext = when {
-                                lower.endsWith(".mkv") -> "mkv"
-                                lower.endsWith(".mp4") -> "mp4"
-                                lower.endsWith(".m3u8") -> "m3u8"
-                                else -> "ts"
-                            }
+                            val ext = detectM3uExtension(line)
 
                             streamStmt.clearBindings()
                             streamStmt.bindString(1, line)
@@ -723,3 +708,36 @@ class XtreamRepository(
         }
     }
 }
+
+internal object M3uParserUtils {
+    fun extractM3uAttr(line: String, attr: String): String {
+        val key = "$attr=\""
+        val start = line.indexOf(key, ignoreCase = true)
+        if (start < 0) return ""
+        val valStart = start + key.length
+        val end = line.indexOf('"', valStart)
+        return if (end > valStart) line.substring(valStart, end).trim() else ""
+    }
+
+    fun detectM3uStreamType(url: String, groupTitle: String): String {
+        val lower = url.lowercase()
+        val isVod = lower.endsWith(".mp4") || lower.endsWith(".mkv") || lower.endsWith(".avi") ||
+            lower.contains("/movie/") || groupTitle.contains("filme", ignoreCase = true) ||
+            groupTitle.contains("vod", ignoreCase = true)
+        return if (isVod) StreamType.VOD else StreamType.LIVE
+    }
+
+    fun detectM3uExtension(url: String): String {
+        val lower = url.lowercase().substringBefore('?')
+        return when {
+            lower.endsWith(".mkv") -> "mkv"
+            lower.endsWith(".mp4") -> "mp4"
+            lower.endsWith(".m3u8") -> "m3u8"
+            else -> "ts"
+        }
+    }
+}
+
+private fun extractM3uAttr(line: String, attr: String): String = M3uParserUtils.extractM3uAttr(line, attr)
+private fun detectM3uStreamType(url: String, groupTitle: String): String = M3uParserUtils.detectM3uStreamType(url, groupTitle)
+private fun detectM3uExtension(url: String): String = M3uParserUtils.detectM3uExtension(url)

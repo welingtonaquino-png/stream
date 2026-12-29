@@ -79,26 +79,37 @@ class TimelineEpgAdapter(
         holder.binding.tvTlChannelName.text = item.name
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
+        val boundId = item.streamId
+
+        fun isStillBound(): Boolean {
+            val idx = holder.bindingAdapterPosition
+            return idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId
+        }
 
         fun triggerLogoFallback() {
+            if (!isStillBound()) return
             val cached = artworkResolver.getCachedFallback(item)
             if (!cached.isNullOrBlank()) {
-                items[position] = items[position].copy(iconUrl = cached)
-                holder.binding.ivTlLogo.load(cached) {
-                    size(72, 72)
-                    crossfade(false)
-                    placeholder(monogram)
-                    error(monogram)
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = cached)
+                    holder.binding.ivTlLogo.load(cached) {
+                        size(72, 72)
+                        crossfade(false)
+                        placeholder(monogram)
+                        error(monogram)
+                    }
                 }
                 return
             }
             holder.logoJob?.cancel()
             holder.logoJob = scope.launch {
                 delay(240L)
-                if (holder.bindingAdapterPosition != position) return@launch
+                if (!isStillBound()) return@launch
                 val fallback = artworkResolver.resolveFallback(item)
-                if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
-                    items[position] = items[position].copy(iconUrl = fallback)
+                val idx = holder.bindingAdapterPosition
+                if (!fallback.isNullOrBlank() && idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = fallback)
                     holder.binding.ivTlLogo.load(fallback) {
                         size(72, 72)
                         crossfade(false)
@@ -122,7 +133,7 @@ class TimelineEpgAdapter(
             triggerLogoFallback()
         }
 
-        val cachedEpg = repo.getCachedEpg(item.streamId)
+        val cachedEpg = repo.getCachedEpg(item.streamId, item.name)
         if (cachedEpg != null) {
             bindEpg(holder.binding, cachedEpg)
         } else {
@@ -134,9 +145,9 @@ class TimelineEpgAdapter(
 
             holder.epgJob = scope.launch {
                 delay(220L)
-                if (holder.bindingAdapterPosition != position) return@launch
-                val epg = repo.getShortEpgNowNext(creds, item.streamId)
-                if (holder.bindingAdapterPosition == position) {
+                if (!isStillBound()) return@launch
+                val epg = repo.getShortEpgNowNext(creds, item.streamId, item.name)
+                if (isStillBound()) {
                     bindEpg(holder.binding, epg)
                     if (holder.binding.root.hasFocus() || item.streamId == activeStreamId) {
                         onFocusChannel(item, epg)
@@ -147,11 +158,11 @@ class TimelineEpgAdapter(
 
         holder.binding.root.setOnFocusChangeListener { _, hasFocus ->
             if (hasFocus) {
-                onFocusChannel(item, repo.getCachedEpg(item.streamId))
+                onFocusChannel(item, repo.getCachedEpg(item.streamId, item.name))
             }
         }
         holder.binding.root.setOnClickListener {
-            onClickChannel(item, repo.getCachedEpg(item.streamId))
+            onClickChannel(item, repo.getCachedEpg(item.streamId, item.name))
         }
         holder.binding.root.setOnLongClickListener {
             onLongClickEpg(item)

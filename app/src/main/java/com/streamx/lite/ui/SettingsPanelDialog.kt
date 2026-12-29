@@ -154,9 +154,17 @@ class SettingsPanelDialog(
         val isSw = prefs.isSoftwareVideoDecoder()
         val levelerMode = prefs.getAudioLevelerMode()
         val levelerText = when (levelerMode) {
+            3 -> "Modo Noturno (Voz)"
             2 -> "Forte (Anti-Pico)"
             1 -> "Suave"
             else -> "Desativado"
+        }
+        val vodAudioMode = prefs.getVodAudioOutputMode()
+        val vodAudioText = when (vodAudioMode) {
+            1 -> "Estéreo 2.0 • Auto VLC"
+            2 -> "Estéreo 2.0 • OpenSL ES"
+            3 -> "HDMI Passthrough 5.1"
+            else -> "Estéreo 2.0 • AudioTrack"
         }
         val bufMode = prefs.getBufferProfile()
         val bufText = when (bufMode) {
@@ -193,13 +201,23 @@ class SettingsPanelDialog(
             },
             SettingRow(
                 icon = "🔊",
-                title = "Nivelador de Volume (Anti-Pico)",
-                desc = "Evita sustos quando comerciais ou canais entram com áudio muito alto.",
+                title = "Nivelador de Volume / Modo Noturno",
+                desc = "Evita sustos com comerciais altos ou equilibra voz e explosões à noite.",
                 value = levelerText,
                 highlightValue = levelerMode > 0
             ) {
-                prefs.setAudioLevelerMode((levelerMode + 1) % 3)
+                prefs.setAudioLevelerMode((levelerMode + 1) % 4)
                 callbacks.onReleaseMiniPlayer()
+                renderCards()
+            },
+            SettingRow(
+                icon = "🎧",
+                title = "Saída de Áudio (Filmes e Séries)",
+                desc = "Troque o motor de saída se algum filme 5.1 AC3/EAC3 ficar sem som na TV Box.",
+                value = vodAudioText,
+                highlightValue = true
+            ) {
+                prefs.setVodAudioOutputMode((vodAudioMode + 1) % 4)
                 renderCards()
             },
             SettingRow(
@@ -269,11 +287,11 @@ class SettingsPanelDialog(
             SettingRow(
                 icon = "🎨",
                 title = "Tema Visual",
-                desc = "Troque entre Azul Sky, AMOLED Preto Puro ou Cinema Vermelho.",
+                desc = "Troque entre Azul Sky, AMOLED Preto Puro, Cinema Vermelho ou Cinema Dark.",
                 value = ThemeUtils.themeName(themeMode),
                 highlightValue = true
             ) {
-                val next = (themeMode + 1) % 3
+                val next = (themeMode + 1) % 4
                 prefs.setAppTheme(next)
                 applyThemeColors()
                 callbacks.onThemeChanged()
@@ -352,7 +370,11 @@ class SettingsPanelDialog(
                 prefs.setExternalEpgEnabled(next)
                 if (next) {
                     com.streamx.lite.data.XmltvEpgFallback.warmUpAsync(force = false) {
-                        activity.runOnUiThread { renderCards() }
+                        activity.runOnUiThread {
+                            if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing) {
+                                renderCards()
+                            }
+                        }
                     }
                 }
                 renderCards()
@@ -376,11 +398,13 @@ class SettingsPanelDialog(
                     .setPositiveButton("Salvar e Atualizar") { _, _ ->
                         prefs.setCustomEpgUrl(input.text?.toString().orEmpty())
                         prefs.setExternalEpgEnabled(true)
-                        android.widget.Toast.makeText(activity, "Atualizando EPG externo em segundo plano...", android.widget.Toast.LENGTH_SHORT).show()
+                        Toast.makeText(activity, "Atualizando EPG externo em segundo plano...", Toast.LENGTH_SHORT).show()
                         com.streamx.lite.data.XmltvEpgFallback.warmUpAsync(force = true) { status ->
                             activity.runOnUiThread {
-                                android.widget.Toast.makeText(activity, "EPG externo: $status", android.widget.Toast.LENGTH_SHORT).show()
-                                renderCards()
+                                if (!activity.isFinishing && !activity.isDestroyed) {
+                                    Toast.makeText(activity, "EPG externo: $status", Toast.LENGTH_SHORT).show()
+                                    if (dialog.isShowing) renderCards()
+                                }
                             }
                         }
                         renderCards()
@@ -439,7 +463,7 @@ class SettingsPanelDialog(
     }
 
     private fun buildSecurityRows(): List<SettingRow> {
-        val pinActive = prefs.getParentalPin().isNotBlank()
+        val pinActive = prefs.hasParentalPin()
         return listOf(
             SettingRow(
                 icon = "🔒",
@@ -448,7 +472,9 @@ class SettingsPanelDialog(
                 value = if (pinActive) "ATIVADO" else "DESATIVADO",
                 highlightValue = pinActive
             ) {
-                callbacks.onConfigureParentalPin { renderCards() }
+                callbacks.onConfigureParentalPin {
+                    if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing) renderCards()
+                }
             },
             SettingRow(
                 icon = "🔞",
@@ -461,15 +487,16 @@ class SettingsPanelDialog(
             },
             SettingRow(
                 icon = "🧹",
-                title = "Limpar Cache de Capas e Logos",
-                desc = "Libera memória e força o app a baixar novamente logos e capas atualizadas.",
+                title = "Limpar Cache de Capas, Logos e Legendas",
+                desc = "Libera memória e remove capas, logos e legendas temporárias em cache.",
                 value = "Limpar",
                 highlightValue = false
             ) {
                 try {
                     activity.imageLoader.memoryCache?.clear()
                     activity.imageLoader.diskCache?.clear()
-                    Toast.makeText(activity, "Cache de capas e logos limpo com sucesso.", Toast.LENGTH_SHORT).show()
+                    (activity.application as StreamXApp).clearSubtitleCache()
+                    Toast.makeText(activity, "Cache de capas, logos e legendas limpo com sucesso.", Toast.LENGTH_SHORT).show()
                 } catch (_: Exception) {
                     Toast.makeText(activity, "Cache limpo.", Toast.LENGTH_SHORT).show()
                 }

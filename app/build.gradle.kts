@@ -4,8 +4,8 @@ plugins {
 }
 
 val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.6.8"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 568
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.7.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 570
 
 android {
     namespace = "com.streamx.lite"
@@ -28,10 +28,11 @@ android {
 
     signingConfigs {
         create("release") {
-            storeFile = file("streamx.keystore")
-            storePassword = "streamxlite2026"
-            keyAlias = "streamxlite"
-            keyPassword = "streamxlite2026"
+            val envKeystore = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            storeFile = if (envKeystore != null) file(envKeystore) else file("streamx.keystore")
+            storePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "streamxlite2026"
+            keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "streamxlite"
+            keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "streamxlite2026"
         }
     }
 
@@ -63,6 +64,10 @@ android {
     buildFeatures {
         viewBinding = true
         buildConfig = true
+    }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
     }
 
     packaging {
@@ -104,4 +109,7 @@ dependencies {
         isTransitive = false
     }
     implementation("com.google.zxing:core:3.3.3")
+
+    // JVM Unit Tests
+    testImplementation("junit:junit:4.13.2")
 }

@@ -147,7 +147,7 @@ class MainActivity : AppCompatActivity() {
         }
         creds = saved
         val app = application as StreamXApp
-        db = IptvDatabase(this)
+        db = app.database
         repo = XtreamRepository(app.okHttpClient, db)
         artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         updater = AppUpdater(this, app.okHttpClient)
@@ -301,6 +301,12 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         clockJob?.cancel()
+        searchJob?.cancel()
+        suggestionJob?.cancel()
+        focusUpdateJob?.cancel()
+        sideGuideLoadJob?.cancel()
+        fsOsdHideJob?.cancel()
+        fsZapJob?.cancel()
         tvReceiveDialog?.dismiss()
         tvReceiveServer?.stop()
         tvReceiveServer = null
@@ -568,7 +574,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun selectCategory(cat: CategoryItem) {
-        if (cat.isLocked && prefs.getParentalPin().isNotBlank() && !parentalUnlocked) {
+        if (cat.isLocked && prefs.hasParentalPin() && !parentalUnlocked) {
             promptPin {
                 parentalUnlocked = true
                 clearSearchQuietly()
@@ -1140,7 +1146,7 @@ class MainActivity : AppCompatActivity() {
     private fun showFullDayEpgDialog(ch: StreamItem) {
         lifecycleScope.launch {
             AppToast.show(this@MainActivity, "Carregando guia de ${ch.name}...", longDuration = false)
-            val list = repo.getFullDayEpg(creds, ch.streamId)
+            val list = repo.getFullDayEpg(creds, ch.streamId, ch.name)
             val nowMs = System.currentTimeMillis()
             val lines = if (list.isEmpty()) {
                 arrayOf("Nenhuma programação disponível no servidor para este canal.")
@@ -1266,13 +1272,11 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onShowSleepTimer(onUpdated: () -> Unit) {
-                    showSleepTimerDialog()
-                    binding.root.postDelayed({ onUpdated() }, 400L)
+                    showSleepTimerDialog(onUpdated)
                 }
 
                 override fun onShowSubtitleStyle(onUpdated: () -> Unit) {
-                    showSubtitleStyleDialog()
-                    binding.root.postDelayed({ onUpdated() }, 400L)
+                    showSubtitleStyleDialog(onUpdated)
                 }
 
                 override fun onShowServerProfiles() {
@@ -1293,14 +1297,13 @@ class MainActivity : AppCompatActivity() {
                 }
 
                 override fun onConfigureParentalPin(onUpdated: () -> Unit) {
-                    configureParentalPin()
-                    binding.root.postDelayed({ onUpdated() }, 400L)
+                    configureParentalPin(onUpdated)
                 }
 
                 override fun onAutoBlockAdultCategories() {
                     lifecycleScope.launch {
                         val blocked = withContext(Dispatchers.IO) { db.autoBlockAdultCategories() }
-                        if (prefs.getParentalPin().isBlank()) {
+                        if (!prefs.hasParentalPin()) {
                             prefs.setParentalPin("0000")
                             AppToast.show(this@MainActivity, "$blocked categorias bloqueadas (PIN padrão: 0000).", longDuration = true)
                         } else {
@@ -1438,30 +1441,11 @@ class MainActivity : AppCompatActivity() {
             AppToast.show(this@MainActivity, "Erro ao gerar QR Code: ${e.message}", longDuration = false)
             return
         }
-        val dp = resources.displayMetrics.density
-        val pad = (16 * dp).toInt()
-        val qrSize = (220 * dp).toInt()
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(pad, pad, pad, pad)
-        }
-        val ivQr = ImageView(this).apply {
-            setImageBitmap(qrBitmap)
-            setBackgroundColor(Color.WHITE)
-            val qrPad = (8 * dp).toInt()
-            setPadding(qrPad, qrPad, qrPad, qrPad)
-            layoutParams = LinearLayout.LayoutParams(qrSize, qrSize)
-        }
-        val tvHelp = TextView(this).apply {
-            text = "No celular, leia este QR Code para ENVIAR dados para a TV ou PUXAR a conta desta TV para o celular.\n\nRede local: http://${server.localIp}:${server.port}"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, (14 * dp).toInt(), 0, 0)
-        }
-        container.addView(ivQr)
-        container.addView(tvHelp)
+        val container = QrTransferHelper.buildQrDialogView(
+            context = this,
+            qrBitmap = qrBitmap,
+            helpText = "No celular, leia este QR Code para ENVIAR dados para a TV ou PUXAR a conta desta TV para o celular.\n\nRede local: http://${server.localIp}:${server.port}"
+        )
         tvReceiveDialog = AlertDialog.Builder(this)
             .setTitle("Parear Celular ↔ TV (QR Code)")
             .setView(container)
@@ -1487,46 +1471,19 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun pullPayloadFromTv(scannedUrl: String) {
-        val uri = try { Uri.parse(scannedUrl) } catch (_: Exception) { null }
-        val host = uri?.host.orEmpty()
-        val port = uri?.port ?: -1
-        val token = uri?.getQueryParameter("t").orEmpty()
-
-        if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
+        val endpoint = QrTransferHelper.parseQrEndpoint(scannedUrl)
+        if (endpoint == null) {
             AppToast.show(this@MainActivity, "QR Code inválido. Gere o código na TV Box.", longDuration = true)
             return
         }
 
-        val exportUrl = "http://$host:$port/export?t=$token"
         AppToast.show(this@MainActivity, "Buscando conta e favoritos da TV Box...", longDuration = false)
 
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val req = okhttp3.Request.Builder().url(exportUrl).get().build()
-                val body = (application as StreamXApp).okHttpClient.newCall(req).execute().use { resp ->
-                    if (!resp.isSuccessful) {
-                        throw IllegalStateException("A TV Box não possui conta ativa ou recusou a conexão (${resp.code}).")
-                    }
-                    resp.body?.string().orEmpty()
-                }
-                val obj = JSONObject(body)
-                val mode = obj.optString("mode", "xtream")
-                val server = obj.optString("server").trim()
-                val user = obj.optString("username").trim()
-                val pass = obj.optString("password").trim()
-                val syncData = obj.optJSONObject("sync_data")
-
-                val newCreds = when {
-                    mode == "m3u" || user == Credentials.M3U_USER_SENTINEL -> {
-                        if (server.isBlank()) null else Credentials.forM3u(server)
-                    }
-                    server.isNotBlank() && user.isNotBlank() && pass.isNotBlank() -> {
-                        Credentials(server, user, pass)
-                    }
-                    else -> null
-                }
-
-                val syncedCount = syncData?.let { db.importUserStateJson(it) } ?: 0
+                val pulled = QrTransferHelper.pullFromTvSync((application as StreamXApp).okHttpClient, db, endpoint)
+                val newCreds = pulled.credentials
+                val syncedCount = pulled.syncedCount
                 withContext(Dispatchers.Main) {
                     if (newCreds != null) {
                         prefs.saveCredentials(newCreds)
@@ -1551,21 +1508,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun sendPayloadToTv(scannedUrl: String) {
-        val uri = try {
-            Uri.parse(scannedUrl)
-        } catch (_: Exception) {
-            null
-        }
-        val host = uri?.host.orEmpty()
-        val port = uri?.port ?: -1
-        val token = uri?.getQueryParameter("t").orEmpty()
-
-        if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
+        val endpoint = QrTransferHelper.parseQrEndpoint(scannedUrl)
+        if (endpoint == null) {
             AppToast.show(this@MainActivity, "QR Code inválido. Gere o código na TV Box.", longDuration = true)
             return
         }
 
-        val postUrl = "http://$host:$port/pair"
+        val postUrl = endpoint.pairPostUrl()
         val mode = pendingQrSendMode
         val m3uUrl = pendingQrM3uUrl
         AppToast.show(this@MainActivity, "Enviando dados para a TV...", longDuration = false)
@@ -1574,7 +1523,7 @@ class MainActivity : AppCompatActivity() {
             val resultMsg = try {
                 val syncData = db.exportUserStateJson()
                 val payload = JSONObject().apply {
-                    put("token", token)
+                    put("token", endpoint.token)
                     when (mode) {
                         "m3u" -> {
                             put("mode", "m3u")
@@ -1703,7 +1652,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun showSubtitleStyleDialog() {
+    private fun showSubtitleStyleDialog(onUpdated: (() -> Unit)? = null) {
         val options = arrayOf(
             "Tamanho: Pequena",
             "Tamanho: Média (Padrão)",
@@ -1722,12 +1671,13 @@ class MainActivity : AppCompatActivity() {
                     4 -> prefs.setSubtitleColor(1)
                 }
                 AppToast.show(this@MainActivity, "Estilo de legenda atualizado.", longDuration = false)
+                onUpdated?.invoke()
             }
             .setNegativeButton("Fechar", null)
             .show()
     }
 
-    private fun showSleepTimerDialog() {
+    private fun showSleepTimerDialog(onUpdated: (() -> Unit)? = null) {
         val labels = arrayOf("Desativar", "15 minutos", "30 minutos", "60 minutos", "90 minutos")
         val mins = intArrayOf(0, 15, 30, 60, 90)
         AlertDialog.Builder(this)
@@ -1742,6 +1692,7 @@ class MainActivity : AppCompatActivity() {
                     app.scheduleSleepTimer(m)
                     AppToast.show(this@MainActivity, "O app fechará automaticamente em $m minutos.", longDuration = false)
                 }
+                onUpdated?.invoke()
             }
             .setNegativeButton("Cancelar", null)
             .show()
@@ -1816,7 +1767,7 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
-    private fun configureParentalPin() {
+    private fun configureParentalPin(onUpdated: (() -> Unit)? = null) {
         val input = EditText(this).apply {
             hint = "PIN de 4 dígitos (deixe vazio para desativar)"
             inputType = InputType.TYPE_CLASS_NUMBER or InputType.TYPE_NUMBER_VARIATION_PASSWORD
@@ -1829,6 +1780,7 @@ class MainActivity : AppCompatActivity() {
                 prefs.setParentalPin(pin)
                 parentalUnlocked = false
                 AppToast.show(this@MainActivity, if (pin.isBlank()) "Controle parental desativado." else "PIN salvo com sucesso!", longDuration = false)
+                onUpdated?.invoke()
                 loadCategoriesAndResetStreams()
             }
             .setNegativeButton("Cancelar", null)
@@ -1844,7 +1796,7 @@ class MainActivity : AppCompatActivity() {
             .setTitle("Categoria Protegida")
             .setView(input)
             .setPositiveButton("Desbloquear") { _, _ ->
-                if (input.text.toString().trim() == prefs.getParentalPin()) {
+                if (prefs.verifyParentalPin(input.text.toString())) {
                     onSuccess()
                 } else {
                     AppToast.show(this@MainActivity, "PIN incorreto.", longDuration = false)
@@ -2002,7 +1954,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun shouldHideBlocked(): Boolean {
-        return prefs.getParentalPin().isNotBlank() && !parentalUnlocked
+        return prefs.hasParentalPin() && !parentalUnlocked
     }
 
     private fun updateActiveCategoryHeader() {
@@ -2015,10 +1967,7 @@ class MainActivity : AppCompatActivity() {
             else -> "TV Ao Vivo"
         }
         val catObj = currentCategories.firstOrNull { it.id == selectedCategoryId }
-        val cleanCat = selectedCategoryName
-            .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
-            .trim()
-            .ifBlank { selectedCategoryName }
+        val cleanCat = CategoryAdapter.cleanCategoryDisplayName(selectedCategoryName)
         val countSuffix = if (!favoritesMode && !continueMode && (catObj?.count ?: 0) > 0) "  •  ${catObj!!.count} itens" else ""
         binding.tvActiveCategoryHeader.text = if (favoritesMode || continueMode) {
             tabLabel
@@ -2042,10 +1991,7 @@ class MainActivity : AppCompatActivity() {
         val border = ThemeUtils.borderColor(this)
         val primary = androidx.core.content.ContextCompat.getColor(this, R.color.text_primary)
         for (cat in currentCategories.take(18)) {
-            val cleanName = cat.name
-                .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
-                .trim()
-                .ifBlank { cat.name }
+            val cleanName = CategoryAdapter.cleanCategoryDisplayName(cat.name)
             val isSel = cat.id == selectedCategoryId
             val chip = android.widget.TextView(this).apply {
                 text = if (cat.isLocked) "🔒 $cleanName" else cleanName
@@ -2146,11 +2092,13 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun loadNextPage() {
+        val myGen = streamsLoadGen
         isLoadingPage = true
         lifecycleScope.launch {
             val page = withContext(Dispatchers.IO) {
                 db.getStreamsPaged(currentType, selectedCategoryId, searchQuery, favoritesMode, shouldHideBlocked(), pageSize, currentOffset, sortAlphabetical = (currentType != StreamType.LIVE && prefs.isSortAlphabetical()), preferredAffiliates = prefs.getAllPreferredAffiliates(), qualityFilter = prefs.getLiveQualityFilter())
             }
+            if (myGen != streamsLoadGen) return@launch
             if (page.isEmpty()) {
                 endReached = true
             } else {
@@ -2194,45 +2142,10 @@ class MainActivity : AppCompatActivity() {
             putExtra(MovieDetailActivity.EXTRA_VOD_EXT, item.containerExtension)
             putExtra(MovieDetailActivity.EXTRA_CATEGORY_ID, item.categoryId)
             putExtra(MovieDetailActivity.EXTRA_IS_FAV, item.isFavorite)
+            putExtra(MovieDetailActivity.EXTRA_HIDE_BLOCKED, shouldHideBlocked())
         }
         startActivity(i)
         MotionUtils.applyOpenTransition(this)
-    }
-
-    private fun showVodDetailsDialog(item: StreamItem) {
-        lifecycleScope.launch {
-            val details = repo.getVodDetails(creds, item.streamId)
-            val savedPos = withContext(Dispatchers.IO) { db.getWatchPosition(item.streamId, StreamType.VOD) }
-            val resumeText = if (savedPos > 0) "Continuar (${formatTime(savedPos)})" else "Assistir agora"
-
-            val msg = buildString {
-                if (details != null) {
-                    val meta = listOfNotNull(
-                        details.year.takeIf { it.isNotBlank() },
-                        details.duration.takeIf { it.isNotBlank() },
-                        details.rating.takeIf { it.isNotBlank() }?.let { "★ $it" }
-                    ).joinToString("  •  ")
-                    if (meta.isNotBlank()) append("$meta\n\n")
-                    append(details.plot.ifBlank { "Sem sinopse disponível." })
-                } else {
-                    append("Pronto para reproduzir (${item.containerExtension.uppercase()}).")
-                }
-            }
-            AlertDialog.Builder(this@MainActivity)
-                .setTitle(item.name)
-                .setMessage(msg)
-                .setPositiveButton(resumeText) { _, _ -> openFullPlayer(item) }
-                .setNegativeButton("Fechar", null)
-                .show()
-        }
-    }
-
-    private fun formatTime(ms: Long): String {
-        val totalSec = ms / 1000L
-        val h = totalSec / 3600L
-        val m = (totalSec % 3600L) / 60L
-        val s = totalSec % 60L
-        return if (h > 0) String.format("%d:%02d:%02d", h, m, s) else String.format("%02d:%02d", m, s)
     }
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
@@ -3040,7 +2953,14 @@ class MainActivity : AppCompatActivity() {
         val currentId = previewChannel?.streamId ?: return
         lifecycleScope.launch {
             val adj = withContext(Dispatchers.IO) {
-                db.getAdjacentLiveStream(currentId, selectedCategoryId, next)
+                db.getAdjacentLiveStream(
+                    currentStreamId = currentId,
+                    categoryId = selectedCategoryId,
+                    next = next,
+                    hideBlocked = shouldHideBlocked(),
+                    preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                    qualityFilter = prefs.getLiveQualityFilter()
+                )
             } ?: return@launch
             previewChannel = adj
             focusedChannel = adj
@@ -3209,6 +3129,7 @@ class MainActivity : AppCompatActivity() {
             putExtra("stream_type", item.type)
             putExtra("category_id", selectedCategoryId)
             putExtra("category_name", selectedCategoryName)
+            putExtra("hide_blocked", shouldHideBlocked())
         }
         startActivity(i)
         if (doingHandoff) {

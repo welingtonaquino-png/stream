@@ -14,7 +14,7 @@ class PrefsManager(context: Context) {
         prefs.edit()
             .putString("server", creds.cleanServer)
             .putString("user", creds.username.trim())
-            .putString("pass", creds.password.trim())
+            .putString("pass", SecurePrefsCipher.encryptSecret(creds.password.trim()))
             .apply()
         addOrUpdateProfile(creds.username.trim(), creds)
     }
@@ -22,9 +22,9 @@ class PrefsManager(context: Context) {
     fun getCredentials(): Credentials? {
         val server = prefs.getString("server", null) ?: return null
         val user = prefs.getString("user", null) ?: return null
-        val pass = prefs.getString("pass", null) ?: return null
+        val rawPass = prefs.getString("pass", null) ?: return null
         if (server.isBlank() || user.isBlank()) return null
-        return Credentials(server, user, pass)
+        return Credentials(server, user, SecurePrefsCipher.decryptSecret(rawPass))
     }
 
     fun clearCredentials() {
@@ -65,7 +65,7 @@ class PrefsManager(context: Context) {
                 val name = o.get("name")?.asString.orEmpty()
                 val srv = o.get("server")?.asString.orEmpty()
                 val usr = o.get("user")?.asString.orEmpty()
-                val pwd = o.get("pass")?.asString.orEmpty()
+                val pwd = SecurePrefsCipher.decryptSecret(o.get("pass")?.asString.orEmpty())
                 if (srv.isNotBlank() && usr.isNotBlank()) {
                     out.add(name.ifBlank { usr } to Credentials(srv, usr, pwd))
                 }
@@ -83,7 +83,7 @@ class PrefsManager(context: Context) {
             o.addProperty("name", name)
             o.addProperty("server", c.cleanServer)
             o.addProperty("user", c.username.trim())
-            o.addProperty("pass", c.password.trim())
+            o.addProperty("pass", SecurePrefsCipher.encryptSecret(c.password.trim()))
             arr.add(o)
         }
         prefs.edit().putString("saved_profiles", arr.toString()).apply()
@@ -132,10 +132,40 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("auto_start_tv", enabled).apply()
     }
 
-    // Parental Control PIN (empty = disabled)
-    fun getParentalPin(): String = prefs.getString("parental_pin", "") ?: ""
+    // Parental Control PIN (stored as salted SHA-256 hash; transparently migrates legacy plaintext)
+    fun hasParentalPin(): Boolean {
+        val hashed = prefs.getString("parental_pin_hash", "").orEmpty()
+        if (hashed.isNotBlank()) return true
+        val legacy = prefs.getString("parental_pin", "").orEmpty().trim()
+        if (legacy.isNotBlank()) {
+            setParentalPin(legacy)
+            return true
+        }
+        return false
+    }
+
+    fun verifyParentalPin(candidate: String): Boolean {
+        val clean = candidate.trim()
+        if (clean.isEmpty()) return false
+        var hashed = prefs.getString("parental_pin_hash", "").orEmpty()
+        if (hashed.isBlank()) {
+            val legacy = prefs.getString("parental_pin", "").orEmpty().trim()
+            if (legacy.isBlank()) return false
+            setParentalPin(legacy)
+            hashed = prefs.getString("parental_pin_hash", "").orEmpty()
+        }
+        return hashed.isNotBlank() && hashed == SecurePrefsCipher.hashPin(clean)
+    }
+
     fun setParentalPin(pin: String) {
-        prefs.edit().putString("parental_pin", pin.trim()).apply()
+        val clean = pin.trim()
+        val ed = prefs.edit().remove("parental_pin")
+        if (clean.isEmpty()) {
+            ed.remove("parental_pin_hash")
+        } else {
+            ed.putString("parental_pin_hash", SecurePrefsCipher.hashPin(clean))
+        }
+        ed.apply()
     }
 
     // Optional max video height cap (0 = Auto, 1080, 720)
@@ -167,7 +197,7 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("launch_on_boot", enabled).apply()
     }
 
-    // Buffer profile: 0=Rapido (800ms), 1=Normal (2s), 2=Estavel (5s)
+    // Buffer profile: 0=Rapido (1.5s), 1=Normal (2.5s), 2=Estavel (5s)
     fun getBufferProfile(): Int = prefs.getInt("buffer_profile", 0)
     fun setBufferProfile(profile: Int) {
         prefs.edit().putInt("buffer_profile", profile.coerceIn(0, 2)).apply()
@@ -191,10 +221,10 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("sw_video_decoder", enabled).apply()
     }
 
-    // Visual theme: 0 = Azul Sky (padrao), 1 = AMOLED Preto Puro, 2 = Cinema Vermelho
+    // Visual theme: 0 = Azul Sky (padrao), 1 = AMOLED Preto Puro, 2 = Cinema Vermelho, 3 = Cinema Dark
     fun getAppTheme(): Int = prefs.getInt("app_theme", 0)
     fun setAppTheme(theme: Int) {
-        prefs.edit().putInt("app_theme", theme.coerceIn(0, 2)).apply()
+        prefs.edit().putInt("app_theme", theme.coerceIn(0, 3)).apply()
     }
 
     // UI Font scale: 0 = Normal (1.0f), 1 = Grande (1.15f), 2 = Extra Grande (1.30f)
@@ -203,10 +233,10 @@ class PrefsManager(context: Context) {
         prefs.edit().putInt("font_scale_mode", mode.coerceIn(0, 2)).apply()
     }
 
-    // Audio volume leveler / anti-spike: 0 = Desativado, 1 = Suave, 2 = Forte (Anti-Pico, padrao)
+    // Audio volume leveler / anti-spike: 0 = Desativado, 1 = Suave, 2 = Forte (Anti-Pico), 3 = Modo Noturno (Voz)
     fun getAudioLevelerMode(): Int = prefs.getInt("audio_leveler_mode", 2)
     fun setAudioLevelerMode(mode: Int) {
-        prefs.edit().putInt("audio_leveler_mode", mode.coerceIn(0, 2)).apply()
+        prefs.edit().putInt("audio_leveler_mode", mode.coerceIn(0, 3)).apply()
     }
 
     // VOD/Series audio output mode:

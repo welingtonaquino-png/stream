@@ -51,7 +51,8 @@ class SeriesActivity : AppCompatActivity() {
             finish()
             return
         }
-        db = IptvDatabase(this)
+        val app = application as StreamXApp
+        db = app.database
         seriesId = intent.getStringExtra("series_id").orEmpty()
         seriesName = intent.getStringExtra("series_name").orEmpty()
         val seriesCover = intent.getStringExtra("series_cover").orEmpty()
@@ -60,7 +61,6 @@ class SeriesActivity : AppCompatActivity() {
         binding.tvSeriesTitle.text = seriesName
         binding.tvSeriesMeta.text = "Carregando episódios..."
 
-        val app = application as StreamXApp
         val artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(seriesName, isPoster = true)
 
