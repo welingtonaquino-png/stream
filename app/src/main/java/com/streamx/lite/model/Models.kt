@@ -65,12 +65,63 @@ data class Credentials(
     }
 
     fun buildEpisodeUrl(episodeId: String, ext: String): String {
+        if (episodeId.startsWith("http://") || episodeId.startsWith("https://")) return episodeId
         val cleanExt = ext.trim().trimStart('.').ifBlank { "mp4" }
         val u = encodePathSegment(username.trim())
         val p = encodePathSegment(password.trim())
         return "$cleanServer/series/$u/$p/$episodeId.$cleanExt"
     }
+
+    fun buildTimeshiftUrl(
+        streamId: String,
+        startMs: Long,
+        endMs: Long,
+        preferHls: Boolean = false
+    ): String {
+        if (streamId.startsWith("http://") || streamId.startsWith("https://")) return streamId
+        val u = encodePathSegment(username.trim())
+        val p = encodePathSegment(password.trim())
+        val durationMin = ((endMs - startMs) / 60_000L).coerceAtLeast(1L)
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US)
+        val startStr = fmt.format(java.util.Date(startMs))
+        val ext = if (preferHls) "m3u8" else "ts"
+        return "$cleanServer/timeshift/$u/$p/$durationMin/$startStr/$streamId.$ext"
+    }
+
+    fun buildTimeshiftFallbackUrl(
+        streamId: String,
+        startMs: Long,
+        endMs: Long
+    ): String {
+        if (streamId.startsWith("http://") || streamId.startsWith("https://")) return ""
+        val u = encodeQueryParam(username.trim())
+        val p = encodeQueryParam(password.trim())
+        val durationMin = ((endMs - startMs) / 60_000L).coerceAtLeast(1L)
+        val fmt = java.text.SimpleDateFormat("yyyy-MM-dd:HH-mm", java.util.Locale.US)
+        val startStr = encodeQueryParam(fmt.format(java.util.Date(startMs)))
+        val sid = encodeQueryParam(streamId)
+        return "$cleanServer/streaming/timeshift.php?username=$u&password=$p&stream=$sid&start=$startStr&duration=$durationMin"
+    }
 }
+
+data class ProfileEntry(
+    val id: String,
+    val name: String,
+    val credentials: Credentials,
+    val isKids: Boolean = false
+)
+
+data class EpgReminder(
+    val id: String,
+    val profileId: String,
+    val streamId: String,
+    val channelName: String,
+    val categoryId: String,
+    val programTitle: String,
+    val startMs: Long,
+    val startLabel: String,
+    val autoSwitch: Boolean = false
+)
 
 data class CategoryItem(
     val id: String,
@@ -88,7 +139,9 @@ data class StreamItem(
     val categoryId: String,
     val iconUrl: String,
     val containerExtension: String,
-    val isFavorite: Boolean = false
+    val isFavorite: Boolean = false,
+    val tvArchive: Boolean = false,
+    val tvArchiveDays: Int = 0
 )
 
 data class EpgProgram(
@@ -97,7 +150,8 @@ data class EpgProgram(
     val startMs: Long,
     val endMs: Long,
     val startLabel: String,
-    val endLabel: String
+    val endLabel: String,
+    val hasArchive: Boolean = false
 ) {
     fun progressPercent(nowMs: Long = System.currentTimeMillis()): Int {
         if (startMs <= 0L || endMs <= startMs) return 0
@@ -145,11 +199,22 @@ data class VodDetails(
     val title: String = ""
 )
 
+data class AbiApkAsset(
+    val abi: String,
+    val url: String,
+    val sha256: String = ""
+)
+
 data class UpdateInfo(
     val versionName: String,
     val downloadUrl: String,
     val releaseNotes: String,
-    val sha256: String = ""
+    val sha256: String = "",
+    val versionCode: Int = 0,
+    val minRequiredVersionCode: Int = 0,
+    val rolloutPercent: Int = 100,
+    val selectedAbi: String = "",
+    val isMandatory: Boolean = false
 )
 
 data class AccountInfo(

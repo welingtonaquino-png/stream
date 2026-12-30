@@ -304,7 +304,7 @@ class XtreamRepository(
             val stream = resp.body?.byteStream() ?: return
             val sqlDb = db.writableDatabase
             val stmt: SQLiteStatement = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name, tv_archive, tv_archive_duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             sqlDb.beginTransaction()
             try {
@@ -322,6 +322,8 @@ class XtreamRepository(
                         var categoryId = ""
                         var iconUrl = ""
                         var ext = ""
+                        var tvArchive = 0L
+                        var tvArchiveDays = 0L
                         reader.beginObject()
                         while (reader.hasNext()) {
                             when (reader.nextName()) {
@@ -330,6 +332,8 @@ class XtreamRepository(
                                 "category_id" -> categoryId = reader.nextStringSafe()
                                 "stream_icon", "cover" -> iconUrl = reader.nextStringSafe()
                                 "container_extension" -> ext = reader.nextStringSafe()
+                                "tv_archive" -> tvArchive = if (reader.nextStringSafe().trim() == "1") 1L else 0L
+                                "tv_archive_duration" -> tvArchiveDays = reader.nextStringSafe().trim().toLongOrNull()?.coerceAtLeast(0L) ?: 0L
                                 else -> reader.skipValue()
                             }
                         }
@@ -343,6 +347,8 @@ class XtreamRepository(
                             stmt.bindString(5, iconUrl)
                             stmt.bindString(6, ext)
                             stmt.bindString(7, db.normalizeForSearch(name))
+                            stmt.bindLong(8, tvArchive)
+                            stmt.bindLong(9, tvArchiveDays)
                             stmt.executeInsert()
                         }
                     }
@@ -428,34 +434,32 @@ class XtreamRepository(
             }
         }
 
-    suspend fun getFullDayEpg(creds: Credentials, streamId: String, channelName: String = ""): List<EpgProgram> =
+    suspend fun getFullDayEpg(
+        creds: Credentials,
+        streamId: String,
+        channelName: String = "",
+        includeArchive: Boolean = false
+    ): List<EpgProgram> =
         withContext(Dispatchers.IO) {
             val fromServer = if (creds.isM3u) {
                 emptyList()
             } else {
-                try {
-                    val url = creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=20")
-                    val req = Request.Builder().url(url).build()
-                    client.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            emptyList()
-                        } else {
-                            val body = resp.body?.string().orEmpty()
-                            val root = JsonParser.parseString(body).asJsonObject
-                            val listings = root.getAsJsonArray("epg_listings")
-                            if (listings == null) {
-                                emptyList()
-                            } else {
-                                val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
-                                val list = ArrayList<EpgProgram>(listings.size())
-                                for (el in listings) {
-                                    parseEpgItem(el.asJsonObject, fmt)?.let { list.add(it) }
-                                }
-                                list
-                            }
-                        }
+                val actionUrl = if (includeArchive) {
+                    creds.apiUrl("get_simple_data_table", "&stream_id=$streamId")
+                } else {
+                    creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=24")
+                }
+                val fetched = fetchEpgListingsFromUrl(actionUrl)
+                if (fetched.isNotEmpty()) {
+                    if (includeArchive) {
+                        val cutoff = System.currentTimeMillis() - 7L * 24L * 3600_000L
+                        fetched.filter { it.endMs >= cutoff }.takeLast(80)
+                    } else {
+                        fetched
                     }
-                } catch (_: Exception) {
+                } else if (includeArchive) {
+                    fetchEpgListingsFromUrl(creds.apiUrl("get_short_epg", "&stream_id=$streamId&limit=24"))
+                } else {
                     emptyList()
                 }
             }
@@ -464,11 +468,11 @@ class XtreamRepository(
             }
             val familyKey = if (resolvedName.isNotBlank()) XmltvEpgFallback.getNetworkFamilyKey(resolvedName) else null
             if (fromServer.isNotEmpty()) {
-                if (familyKey != null) familyFullDayCache[familyKey] = fromServer
+                if (familyKey != null && !includeArchive) familyFullDayCache[familyKey] = fromServer
                 return@withContext fromServer
             }
             if (resolvedName.isNotBlank()) {
-                val xmltvDay = XmltvEpgFallback.getFullDay(resolvedName)
+                val xmltvDay = XmltvEpgFallback.getFullDay(resolvedName, includeArchive = includeArchive)
                 if (xmltvDay.isNotEmpty()) return@withContext xmltvDay
             }
             if (familyKey != null) {
@@ -479,17 +483,38 @@ class XtreamRepository(
             emptyList()
         }
 
+    private fun fetchEpgListingsFromUrl(url: String): List<EpgProgram> {
+        return try {
+            val req = Request.Builder().url(url).build()
+            client.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return emptyList()
+                val body = resp.body?.string().orEmpty()
+                val root = JsonParser.parseString(body).asJsonObject
+                val listings = root.getAsJsonArray("epg_listings") ?: return emptyList()
+                val fmt = SimpleDateFormat("HH:mm", Locale.getDefault())
+                val list = ArrayList<EpgProgram>(listings.size())
+                for (el in listings) {
+                    parseEpgItem(el.asJsonObject, fmt)?.let { list.add(it) }
+                }
+                list
+            }
+        } catch (_: Exception) {
+            emptyList()
+        }
+    }
+
     private fun parseEpgItem(obj: JsonObject, fmt: SimpleDateFormat): EpgProgram? {
         val rawTitle = obj.get("title")?.asString ?: return null
         val title = decodeBase64Safe(rawTitle).ifBlank { return null }
         val desc = decodeBase64Safe(obj.get("description")?.asString.orEmpty())
         val startSec = obj.get("start_timestamp")?.asString?.toLongOrNull() ?: 0L
         val endSec = obj.get("stop_timestamp")?.asString?.toLongOrNull() ?: 0L
+        val hasArch = (obj.get("has_archive")?.takeIf { !it.isJsonNull }?.asString ?: "0") == "1"
         val startMs = startSec * 1000L
         val endMs = endSec * 1000L
         val startLabel = if (startMs > 0L) fmt.format(Date(startMs)) else ""
         val endLabel = if (endMs > 0L) fmt.format(Date(endMs)) else ""
-        return EpgProgram(title, desc, startMs, endMs, startLabel, endLabel)
+        return EpgProgram(title, desc, startMs, endMs, startLabel, endLabel, hasArchive = hasArch)
     }
 
     private fun decodeBase64Safe(input: String): String {
@@ -634,7 +659,7 @@ class XtreamRepository(
                 "INSERT OR REPLACE INTO categories_staging (id, type, name) VALUES (?, ?, ?)"
             )
             val streamStmt = sqlDb.compileStatement(
-                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name) VALUES (?, ?, ?, ?, ?, ?, ?)"
+                "INSERT OR REPLACE INTO streams_staging (stream_id, type, name, category_id, icon_url, ext, search_name, tv_archive, tv_archive_duration) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
             )
             val seenCats = HashSet<String>()
             var totalCount = 0
@@ -645,6 +670,8 @@ class XtreamRepository(
                     var pendingName = ""
                     var pendingGroup = "Geral"
                     var pendingLogo = ""
+                    var pendingArchive = 0L
+                    var pendingArchiveDays = 0L
                     var hasExtInf = false
 
                     while (true) {
@@ -655,6 +682,12 @@ class XtreamRepository(
                         if (line.startsWith("#EXTINF", ignoreCase = true)) {
                             pendingLogo = extractM3uAttr(line, "tvg-logo")
                             pendingGroup = extractM3uAttr(line, "group-title").ifBlank { "Geral" }
+                            val catchupMode = extractM3uAttr(line, "catchup")
+                            val catchupDays = extractM3uAttr(line, "catchup-days")
+                                .ifBlank { extractM3uAttr(line, "tvg-rec") }
+                                .toLongOrNull()?.coerceAtLeast(0L) ?: 0L
+                            pendingArchive = if (catchupMode.isNotBlank() || catchupDays > 0L) 1L else 0L
+                            pendingArchiveDays = if (catchupDays > 0L) catchupDays else if (pendingArchive == 1L) 3L else 0L
                             val commaIdx = line.lastIndexOf(',')
                             pendingName = if (commaIdx >= 0 && commaIdx + 1 < line.length) {
                                 line.substring(commaIdx + 1).trim()
@@ -686,6 +719,8 @@ class XtreamRepository(
                             streamStmt.bindString(5, pendingLogo)
                             streamStmt.bindString(6, ext)
                             streamStmt.bindString(7, db.normalizeForSearch(name))
+                            streamStmt.bindLong(8, if (type == StreamType.LIVE) pendingArchive else 0L)
+                            streamStmt.bindLong(9, if (type == StreamType.LIVE) pendingArchiveDays else 0L)
                             streamStmt.executeInsert()
 
                             totalCount++
@@ -695,6 +730,8 @@ class XtreamRepository(
                             hasExtInf = false
                             pendingName = ""
                             pendingLogo = ""
+                            pendingArchive = 0L
+                            pendingArchiveDays = 0L
                         }
                     }
                 }

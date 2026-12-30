@@ -296,7 +296,10 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun openMain() {
-        startActivity(Intent(this, MainActivity::class.java))
+        val next = Intent(this, MainActivity::class.java).apply {
+            intent?.data?.let { data = it }
+        }
+        startActivity(next)
         finish()
     }
 }

@@ -577,6 +577,35 @@
                     android:textStyle="bold" />
             </LinearLayout>
 
+            <!-- Inline Horizontal "Continuar Assistindo" Shelf (Movies & Series Home) -->
+            <LinearLayout
+                android:id="@+id/continueWatchingShelf"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvContinueShelfTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="▶ Continuar Assistindo"
+                    android:textColor="@color/sky_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvContinueShelf"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:paddingHorizontal="2dp" />
+            </LinearLayout>
+
             <FrameLayout
                 android:layout_width="match_parent"
                 android:layout_height="0dp"

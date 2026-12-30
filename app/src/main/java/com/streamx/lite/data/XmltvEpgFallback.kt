@@ -137,7 +137,22 @@ object XmltvEpgFallback {
         return EpgNowNext(nowProg, nextProg)
     }
 
-    fun getFullDay(channelName: String): List<EpgProgram> {
+    fun refreshSync(context: Context, client: OkHttpClient): String {
+        appContext = context.applicationContext
+        httpClient = client
+        if (!PrefsManager(context).isExternalEpgEnabled()) return "Desativado"
+        if (!isLoading.compareAndSet(false, true)) return getStatusSummary()
+        return try {
+            loadAllSourcesSync(context.applicationContext, force = true)
+            getStatusSummary()
+        } catch (_: Throwable) {
+            getStatusSummary()
+        } finally {
+            isLoading.set(false)
+        }
+    }
+
+    fun getFullDay(channelName: String, includeArchive: Boolean = false): List<EpgProgram> {
         val ctx = appContext ?: return emptyList()
         if (!PrefsManager(ctx).isExternalEpgEnabled()) return emptyList()
         if (channelName.isBlank()) return emptyList()
@@ -150,7 +165,9 @@ object XmltvEpgFallback {
         val chId = resolveChannelId(channelName) ?: return emptyList()
         val list = programsByChannelId[chId] ?: return emptyList()
         val nowMs = System.currentTimeMillis()
-        return list.filter { it.endMs >= nowMs - 30 * 60_000L }.take(24)
+        val minEndMs = if (includeArchive) nowMs - WINDOW_PAST_MS else nowMs - 30 * 60_000L
+        val cap = if (includeArchive) 40 else 24
+        return list.filter { it.endMs >= minEndMs }.take(cap)
     }
 
     private fun loadAllSourcesSync(ctx: Context, force: Boolean) {

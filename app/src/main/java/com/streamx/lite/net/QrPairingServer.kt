@@ -34,6 +34,7 @@ data class QrPairingPayload(
 class QrPairingServer(
     private val exportProvider: (() -> JSONObject?)? = null,
     private val onExported: (() -> Unit)? = null,
+    private val crashLogProvider: (() -> String)? = null,
     private val onPayloadReceived: (QrPairingPayload) -> Unit
 ) {
     private var serverSocket: ServerSocket? = null
@@ -83,6 +84,9 @@ class QrPairingServer(
 
         return "http://$localIp:$port/pair?t=$token"
     }
+
+    fun logsUrl(): String? =
+        if (running && localIp.isNotBlank() && port > 0) "http://$localIp:$port/logs?t=$token" else null
 
     fun stop() {
         running = false
@@ -152,6 +156,18 @@ class QrPairingServer(
                     if (k == "content-length") contentLength = v.toIntOrNull() ?: 0
                     if (k == "content-type") contentType = v.lowercase()
                 }
+            }
+
+            if (method == "GET" && path.startsWith("/logs")) {
+                val reqToken = extractQueryToken(path)
+                if (reqToken != token) {
+                    writeResponse(socket, 403, "text/plain; charset=utf-8", "Forbidden: invalid token")
+                    return
+                }
+                val logsText = try { crashLogProvider?.invoke() } catch (_: Throwable) { null }
+                    ?: "Nenhum log disponível."
+                writeResponse(socket, 200, "text/plain; charset=utf-8", logsText)
+                return
             }
 
             if (method == "GET" && path.startsWith("/export")) {

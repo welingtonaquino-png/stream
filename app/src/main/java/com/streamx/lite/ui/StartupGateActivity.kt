@@ -316,7 +316,7 @@ class StartupGateActivity : AppCompatActivity() {
         btnSecondary.requestFocus()
     }
 
-    private fun runUpdateCheck(timeoutMs: Long) {
+    private fun runUpdateCheck(timeoutMs: Long, isManual: Boolean = false) {
         val up = updater ?: run {
             if (!inRecoveryMode) proceedToApp()
             return
@@ -331,11 +331,12 @@ class StartupGateActivity : AppCompatActivity() {
         tvStatus.text = "Verificando atualizações..."
         tvNotes.visibility = View.GONE
         btnPrimary.visibility = View.GONE
+        btnSecondary.visibility = View.VISIBLE
         btnSecondary.text = if (inRecoveryMode) "Abrir App Mesmo Assim" else "Pular e Abrir Agora"
         btnSecondary.isEnabled = true
 
         lifecycleScope.launch {
-            val result = up.checkLatestInfo(repo, timeoutMs)
+            val result = up.checkLatestInfo(repo, timeoutMs, isManualCheck = isManual)
             if (proceeded || isFinishing || isDestroyed) return@launch
 
             checkedThisSession = true
@@ -360,7 +361,7 @@ class StartupGateActivity : AppCompatActivity() {
                 btnPrimary.visibility = View.VISIBLE
                 btnPrimary.text = "🔄 Verificar Novamente"
                 btnPrimary.isEnabled = true
-                btnPrimary.setOnClickListener { runUpdateCheck(timeoutMs = 8000L) }
+                btnPrimary.setOnClickListener { runUpdateCheck(timeoutMs = 8000L, isManual = true) }
                 btnSecondary.text = "Abrir App Mesmo Assim"
                 btnPrimary.requestFocus()
             } else {
@@ -370,10 +371,24 @@ class StartupGateActivity : AppCompatActivity() {
     }
 
     private fun showUpdateAvailableState(info: UpdateInfo) {
-        tvStatus.text = "Nova atualização disponível: v${info.versionName}"
-        if (info.releaseNotes.isNotBlank()) {
+        val abiBadge = if (info.selectedAbi.isNotBlank()) " • ${info.selectedAbi}" else ""
+        tvStatus.text = if (info.isMandatory) {
+            "⚠️ Atualização obrigatória: v${info.versionName}$abiBadge"
+        } else {
+            "Nova atualização disponível: v${info.versionName}$abiBadge"
+        }
+        val combinedNotes = buildString {
+            if (info.isMandatory) {
+                append("Esta versão corrige componentes essenciais e precisa ser instalada antes de abrir.")
+            }
+            if (info.releaseNotes.isNotBlank()) {
+                if (isNotEmpty()) append("\n\n")
+                append(info.releaseNotes.trim())
+            }
+        }
+        if (combinedNotes.isNotBlank()) {
             tvNotes.visibility = View.VISIBLE
-            tvNotes.text = info.releaseNotes.trim()
+            tvNotes.text = combinedNotes
         } else {
             tvNotes.visibility = View.GONE
         }
@@ -386,18 +401,24 @@ class StartupGateActivity : AppCompatActivity() {
             isDownloading = true
             btnPrimary.isEnabled = false
             btnSecondary.isEnabled = false
-            tvStatus.text = "Baixando v${info.versionName}..."
+            tvStatus.text = "Baixando v${info.versionName}$abiBadge..."
             updater?.startDownloadAndInstall(lifecycleScope, info.downloadUrl, info.sha256) { errMsg ->
                 isDownloading = false
                 btnPrimary.isEnabled = true
-                btnSecondary.isEnabled = true
+                btnSecondary.isEnabled = !info.isMandatory
                 tvStatus.text = "Falha no download ($errMsg). Tente novamente."
                 btnPrimary.requestFocus()
             }
         }
 
-        btnSecondary.text = "Abrir Mesmo Assim"
-        btnSecondary.isEnabled = true
+        if (info.isMandatory) {
+            btnSecondary.visibility = View.GONE
+            btnSecondary.isEnabled = false
+        } else {
+            btnSecondary.visibility = View.VISIBLE
+            btnSecondary.text = "Abrir Mesmo Assim"
+            btnSecondary.isEnabled = true
+        }
         btnPrimary.requestFocus()
     }
 
@@ -415,14 +436,21 @@ class StartupGateActivity : AppCompatActivity() {
 
     private fun proceedToApp() {
         if (proceeded || isFinishing || isDestroyed) return
+        if (availableUpdate?.isMandatory == true) return
         proceeded = true
         clearCrashFlag()
-        startActivity(Intent(this, LoginActivity::class.java))
+        val nextIntent = Intent(this, LoginActivity::class.java).apply {
+            intent?.data?.let { data = it }
+        }
+        startActivity(nextIntent)
         finish()
     }
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_BACK && !isDownloading) {
+            if (availableUpdate?.isMandatory == true) {
+                return true
+            }
             proceedToApp()
             return true
         }

@@ -32,6 +32,9 @@ class SettingsPanelDialog(
         fun onShowServerProfiles()
         fun onRestoreHiddenCategories()
         fun onManagePreferredAffiliates(onUpdated: () -> Unit)
+        fun onManageReminders(onUpdated: () -> Unit)
+        fun onShowCrashLogs(onUpdated: () -> Unit)
+        fun onToggleTvLauncher(enabled: Boolean)
         fun onConfigureParentalPin(onUpdated: () -> Unit)
         fun onAutoBlockAdultCategories()
         fun onCheckUpdates()
@@ -172,6 +175,11 @@ class SettingsPanelDialog(
             2 -> "Estável (5s)"
             else -> "Rápido (1.5s)"
         }
+        val audioLangs = listOf(PrefsManager.LANG_PT, PrefsManager.LANG_EN, PrefsManager.LANG_ES, PrefsManager.LANG_ORIG)
+        val curAudioLang = prefs.getPreferredAudioLang()
+        val subLangs = listOf(PrefsManager.SUB_AUTO_PT, PrefsManager.SUB_PT, PrefsManager.SUB_EN, PrefsManager.SUB_ES, PrefsManager.SUB_OFF)
+        val curSubLang = prefs.getPreferredSubtitleLang()
+        val autoNext = prefs.isAutoPlayNextEpisode()
         val subSize = when (prefs.getSubtitleSize()) { 0 -> "Pequena"; 2 -> "Grande"; else -> "Média" }
         val subColor = if (prefs.getSubtitleColor() == 1) "Amarela" else "Branca"
         val clockOn = prefs.isPlayerClockEnabled()
@@ -197,6 +205,39 @@ class SettingsPanelDialog(
             ) {
                 prefs.setSoftwareVideoDecoder(!isSw)
                 callbacks.onReleaseMiniPlayer()
+                renderCards()
+            },
+            SettingRow(
+                icon = "🗣️",
+                title = "Idioma Preferido de Áudio",
+                desc = "Seleciona automaticamente a faixa de áudio preferida em filmes, séries e canais.",
+                value = com.streamx.lite.player.TrackLanguageMatcher.audioLangLabel(curAudioLang),
+                highlightValue = true
+            ) {
+                val idx = audioLangs.indexOf(curAudioLang).coerceAtLeast(0)
+                prefs.setPreferredAudioLang(audioLangs[(idx + 1) % audioLangs.size])
+                callbacks.onReleaseMiniPlayer()
+                renderCards()
+            },
+            SettingRow(
+                icon = "📝",
+                title = "Idioma Preferido de Legendas",
+                desc = "Ativa legenda automaticamente no idioma escolhido (ou apenas quando o áudio for estrangeiro).",
+                value = com.streamx.lite.player.TrackLanguageMatcher.subLangLabel(curSubLang),
+                highlightValue = curSubLang != PrefsManager.SUB_OFF
+            ) {
+                val idx = subLangs.indexOf(curSubLang).coerceAtLeast(0)
+                prefs.setPreferredSubtitleLang(subLangs[(idx + 1) % subLangs.size])
+                renderCards()
+            },
+            SettingRow(
+                icon = "⏭",
+                title = "Próximo Episódio Automático",
+                desc = "Exibe contagem regressiva ao fim do episódio e inicia o próximo automaticamente.",
+                value = if (autoNext) "ATIVADO" else "DESATIVADO",
+                highlightValue = autoNext
+            ) {
+                prefs.setAutoPlayNextEpisode(!autoNext)
                 renderCards()
             },
             SettingRow(
@@ -315,9 +356,13 @@ class SettingsPanelDialog(
     private fun buildTvBoxRows(): List<SettingRow> {
         val autoStart = prefs.isAutoStartTv()
         val launchBoot = prefs.isLaunchOnBoot()
+        val bgEpg = prefs.isBackgroundEpgSyncEnabled()
+        val tvLauncher = prefs.isTvLauncherIntegrationEnabled()
         val app = activity.application as StreamXApp
         val sleepMin = app.getSleepRemainingMinutes()
-        return listOf(
+        val remindersCount = try { app.database.getUpcomingEpgReminders().size } catch (_: Throwable) { 0 }
+
+        val rows = mutableListOf(
             SettingRow(
                 icon = "▶",
                 title = "Abrir Direto no Último Canal",
@@ -346,6 +391,15 @@ class SettingsPanelDialog(
                 highlightValue = sleepMin > 0
             ) {
                 callbacks.onShowSleepTimer { renderCards() }
+            },
+            SettingRow(
+                icon = "🔔",
+                title = "Lembretes de Programação (EPG)",
+                desc = "Gerencie seus alertas agendados (notificação ou troca automática de canal).",
+                value = if (remindersCount > 0) "$remindersCount agendado(s)" else "Nenhum",
+                highlightValue = remindersCount > 0
+            ) {
+                callbacks.onManageReminders { renderCards() }
             },
             SettingRow(
                 icon = "📍",
@@ -377,6 +431,18 @@ class SettingsPanelDialog(
                         }
                     }
                 }
+                renderCards()
+            },
+            SettingRow(
+                icon = "🔄",
+                title = "Atualizar EPG em Segundo Plano (Wi-Fi)",
+                desc = "Usa WorkManager para manter o guia atualizado a cada 12h apenas em Wi-Fi/cabo.",
+                value = if (bgEpg) "ATIVADO (12h)" else "DESATIVADO",
+                highlightValue = bgEpg
+            ) {
+                val next = !bgEpg
+                prefs.setBackgroundEpgSyncEnabled(next)
+                com.streamx.lite.work.EpgSyncWorker.syncSchedule(activity)
                 renderCards()
             },
             SettingRow(
@@ -417,10 +483,42 @@ class SettingsPanelDialog(
                     .show()
             }
         )
+
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O && DeviceUtils.isTv(activity)) {
+            rows.add(
+                SettingRow(
+                    icon = "📺",
+                    title = "Tela Inicial do Android TV (Watch Next)",
+                    desc = "Exibe 'Continuar Assistindo' e favoritos diretamente na Home do Android TV.",
+                    value = if (tvLauncher) "ATIVADO" else "DESATIVADO",
+                    highlightValue = tvLauncher
+                ) {
+                    val next = !tvLauncher
+                    prefs.setTvLauncherIntegrationEnabled(next)
+                    callbacks.onToggleTvLauncher(next)
+                    renderCards()
+                }
+            )
+        }
+        return rows
     }
 
     private fun buildAccountRows(): List<SettingRow> {
+        val activeProfile = prefs.getActiveProfile()
+        val profileBadge = if (activeProfile != null) {
+            if (activeProfile.isKids) "👶 ${activeProfile.name}" else activeProfile.name
+        } else "Gerenciar"
         return listOf(
+            SettingRow(
+                icon = "👥",
+                title = "Perfis & Listas (Multi-Perfil)",
+                desc = "Troque entre familiares ou servidores com favoritos, histórico e PIN independentes.",
+                value = profileBadge,
+                highlightValue = true
+            ) {
+                dialog.dismiss()
+                callbacks.onShowServerProfiles()
+            },
             SettingRow(
                 icon = "📋",
                 title = "Status da Conta e Validade",
@@ -441,16 +539,6 @@ class SettingsPanelDialog(
                 callbacks.onShowQrTransfer()
             },
             SettingRow(
-                icon = "🗂",
-                title = "Servidores e Perfis (Multi-Lista)",
-                desc = "Salve e alterne rapidamente entre diferentes servidores ou listas M3U.",
-                value = "Gerenciar",
-                highlightValue = true
-            ) {
-                dialog.dismiss()
-                callbacks.onShowServerProfiles()
-            },
-            SettingRow(
                 icon = "👁",
                 title = "Reexibir Categorias Ocultas",
                 desc = "Restaura todas as categorias que você ocultou manualmente na barra lateral.",
@@ -464,11 +552,12 @@ class SettingsPanelDialog(
 
     private fun buildSecurityRows(): List<SettingRow> {
         val pinActive = prefs.hasParentalPin()
+        val crashCount = com.streamx.lite.data.CrashLogManager.getLogCount(activity)
         return listOf(
             SettingRow(
                 icon = "🔒",
                 title = "Controle Parental (PIN)",
-                desc = "Proteja categorias bloqueadas com uma senha numérica de 4 dígitos.",
+                desc = "Proteja categorias bloqueadas neste perfil com uma senha numérica de 4 dígitos.",
                 value = if (pinActive) "ATIVADO" else "DESATIVADO",
                 highlightValue = pinActive
             ) {
@@ -484,6 +573,17 @@ class SettingsPanelDialog(
                 highlightValue = false
             ) {
                 callbacks.onAutoBlockAdultCategories()
+            },
+            SettingRow(
+                icon = "🐞",
+                title = "Logs de Erros Locais (Diagnóstico)",
+                desc = "Visualize erros gravados no aparelho e exporte pelo celular ou QR Code (sem telemetria).",
+                value = if (crashCount > 0) "$crashCount registro(s)" else "Limpo",
+                highlightValue = crashCount > 0
+            ) {
+                callbacks.onShowCrashLogs {
+                    if (!activity.isFinishing && !activity.isDestroyed && dialog.isShowing) renderCards()
+                }
             },
             SettingRow(
                 icon = "🧹",

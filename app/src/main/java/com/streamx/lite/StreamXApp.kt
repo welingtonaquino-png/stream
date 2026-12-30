@@ -46,8 +46,27 @@ class StreamXApp : Application(), ImageLoaderFactory {
     }
 
     private var processStartMs: Long = 0L
+    private val databasePool = ConcurrentHashMap<String, IptvDatabase>()
 
-    val database: IptvDatabase by lazy { IptvDatabase(applicationContext) }
+    val database: IptvDatabase
+        get() = databaseForProfile(PrefsManager(applicationContext).getActiveProfileId())
+
+    fun databaseForProfile(profileId: String): IptvDatabase {
+        val cleanId = profileId.ifBlank { PrefsManager.DEFAULT_PROFILE_ID }
+        return databasePool.getOrPut(cleanId) {
+            IptvDatabase(applicationContext, cleanId)
+        }
+    }
+
+    fun deleteProfileDatabase(profileId: String) {
+        if (profileId.isBlank() || profileId == PrefsManager.DEFAULT_PROFILE_ID) return
+        try {
+            databasePool.remove(profileId)?.close()
+            applicationContext.deleteDatabase(IptvDatabase.dbNameForProfile(profileId))
+        } catch (_: Throwable) {
+        }
+    }
+
     val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var okHttpClient: OkHttpClient
@@ -104,6 +123,8 @@ class StreamXApp : Application(), ImageLoaderFactory {
     private var currentActivityRef: WeakReference<Activity>? = null
     private val scheduledReminders = ConcurrentHashMap<String, Runnable>()
 
+    fun getResumedActivity(): Activity? = currentActivityRef?.get()
+
     override fun onCreate() {
         super.onCreate()
         processStartMs = System.currentTimeMillis()
@@ -111,6 +132,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val now = System.currentTimeMillis()
+                com.streamx.lite.data.CrashLogManager.recordCrash(applicationContext, thread.name, throwable, now)
                 val fastCrash = (now - processStartMs) < 15_000L
                 val summary = buildString {
                     append(throwable.javaClass.simpleName)
@@ -149,6 +171,8 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
         imageOkHttpClient = buildImageOkHttpClient(okHttpClient)
         try { com.streamx.lite.data.XmltvEpgFallback.init(this, imageOkHttpClient) } catch (_: Throwable) {}
+        try { com.streamx.lite.epg.EpgReminderManager.restoreAll(this) } catch (_: Throwable) {}
+        try { com.streamx.lite.work.EpgSyncWorker.syncSchedule(this) } catch (_: Throwable) {}
 
         Thread {
             try {
@@ -201,17 +225,22 @@ class StreamXApp : Application(), ImageLoaderFactory {
         val subColor = if (prefs.getSubtitleColor() == 1) "16776960" else "16777215"
         val vodAudioMode = prefs.getVodAudioOutputMode()
         val levelerMode = prefs.getAudioLevelerMode()
+        val audioLangFlag = com.streamx.lite.player.TrackLanguageMatcher.vlcAudioLangOption(prefs.getPreferredAudioLang())
+        val subLangFlag = com.streamx.lite.player.TrackLanguageMatcher.vlcSubLangOption(prefs.getPreferredSubtitleLang())
         val options = arrayListOf(
             "--network-caching=$cacheMs",
             "--live-caching=$cacheMs",
             "--http-reconnect",
-            "--audio-language=por,pt,pt-BR,pob",
+            "--audio-language=$audioLangFlag",
             "--freetype-rel-fontsize=$subSize",
             "--freetype-color=$subColor",
             "--freetype-outline-thickness=4",
             "--drop-late-frames",
             "--skip-frames"
         )
+        if (subLangFlag.isNotBlank()) {
+            options.add("--sub-language=$subLangFlag")
+        }
         if (isLive) {
             options.add("--aout=android_audiotrack,opensles")
             options.add("--no-spdif")
@@ -320,41 +349,30 @@ class StreamXApp : Application(), ImageLoaderFactory {
         return ((rem + 59_999L) / 60_000L).toInt()
     }
 
-    fun scheduleProgramReminder(channel: StreamItem, program: EpgProgram, creds: Credentials): Boolean {
-        val delayMs = program.startMs - System.currentTimeMillis()
-        if (delayMs <= 0L) return false
-        val key = "${channel.streamId}:${program.startMs}"
-        scheduledReminders.remove(key)?.let { mainHandler.removeCallbacks(it) }
+    fun armInProcessReminder(reminder: com.streamx.lite.model.EpgReminder) {
+        val delayMs = reminder.startMs - System.currentTimeMillis()
+        if (delayMs <= 0L) return
+        scheduledReminders.remove(reminder.id)?.let { mainHandler.removeCallbacks(it) }
         val r = Runnable {
-            scheduledReminders.remove(key)
-            val act = currentActivityRef?.get()
-            if (act != null && !act.isFinishing && !act.isDestroyed) {
-                try {
-                    AlertDialog.Builder(act)
-                        .setTitle("🔔 Vai começar agora")
-                        .setMessage("${program.title}\nCanal: ${channel.name} (${program.startLabel})")
-                        .setPositiveButton("Ir para o canal") { _, _ ->
-                            val preferHls = PrefsManager(this).isPreferHlsLive()
-                            val i = Intent(act, PlayerActivity::class.java).apply {
-                                putExtra("title", channel.name)
-                                putExtra("url", creds.buildStreamUrl(channel, preferHls = preferHls))
-                                putExtra("fallback_url", creds.buildStreamUrl(channel, preferHls = !preferHls))
-                                putExtra("stream_id", channel.streamId)
-                                putExtra("stream_type", StreamType.LIVE)
-                                putExtra("category_id", channel.categoryId)
-                                putExtra("category_name", "Lembrete")
-                            }
-                            act.startActivity(i)
-                        }
-                        .setNegativeButton("Agora não", null)
-                        .show()
-                } catch (_: Exception) {
-                }
+            if (scheduledReminders.remove(reminder.id) != null) {
+                com.streamx.lite.epg.EpgReminderManager.deliverTriggeredReminder(this, reminder)
             }
         }
-        scheduledReminders[key] = r
+        scheduledReminders[reminder.id] = r
         mainHandler.postDelayed(r, delayMs)
-        return true
+    }
+
+    fun cancelInProcessReminder(reminderId: String) {
+        scheduledReminders.remove(reminderId)?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    fun scheduleProgramReminder(
+        channel: StreamItem,
+        program: EpgProgram,
+        @Suppress("UNUSED_PARAMETER") creds: Credentials,
+        autoSwitch: Boolean = false
+    ): Boolean {
+        return com.streamx.lite.epg.EpgReminderManager.schedule(this, channel, program, autoSwitch)
     }
 
     @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")

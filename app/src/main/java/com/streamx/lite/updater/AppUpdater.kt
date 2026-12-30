@@ -114,10 +114,25 @@ class AppUpdater(
             return
         }
 
+        val isManualCheck = !silentIfUpToDate
+        val deviceBucket = try {
+            com.streamx.lite.data.PrefsManager(activity).getOtaRolloutBucket()
+        } catch (_: Throwable) {
+            0
+        }
+
         scope.launch {
             val res = fetchLatestRelease(repo)
             res.onSuccess { info ->
-                if (isNewerVersion(info.versionName, BuildConfig.VERSION_NAME)) {
+                val newer = isNewerVersion(info.versionName, BuildConfig.VERSION_NAME) ||
+                    (info.versionCode > BuildConfig.VERSION_CODE)
+                val eligible = isEligibleForRollout(
+                    rolloutPercent = info.rolloutPercent,
+                    deviceBucket = deviceBucket,
+                    isManualCheck = isManualCheck,
+                    isMandatory = info.isMandatory
+                )
+                if (newer && eligible) {
                     showUpdateDialog(scope, info)
                 } else if (!silentIfUpToDate) {
                     Toast.makeText(
@@ -140,19 +155,35 @@ class AppUpdater(
 
     /**
      * Fast pre-launch update check used by StartupGateActivity before LoginActivity / MainActivity.
-     * Returns Result.success(UpdateInfo) when a newer version is available,
-     * Result.success(null) when already up to date, or Result.failure on timeout/network error.
+     * Respects staged rollout percentage unless the update is mandatory or manually re-triggered.
      */
-    suspend fun checkLatestInfo(repo: String, timeoutMs: Long = 4000L): Result<UpdateInfo?> {
+    suspend fun checkLatestInfo(
+        repo: String,
+        timeoutMs: Long = 4000L,
+        isManualCheck: Boolean = false
+    ): Result<UpdateInfo?> {
         if (repo.isBlank() || !repo.contains("/")) {
             return Result.failure(Exception("Repositório não configurado"))
+        }
+        val deviceBucket = try {
+            com.streamx.lite.data.PrefsManager(activity).getOtaRolloutBucket()
+        } catch (_: Throwable) {
+            0
         }
         val res = withTimeoutOrNull(timeoutMs) {
             fetchLatestRelease(repo)
         } ?: return Result.failure(Exception("Tempo esgotado"))
 
         return res.map { info ->
-            if (isNewerVersion(info.versionName, BuildConfig.VERSION_NAME)) info else null
+            val newer = isNewerVersion(info.versionName, BuildConfig.VERSION_NAME) ||
+                (info.versionCode > BuildConfig.VERSION_CODE)
+            val eligible = isEligibleForRollout(
+                rolloutPercent = info.rolloutPercent,
+                deviceBucket = deviceBucket,
+                isManualCheck = isManualCheck,
+                isMandatory = info.isMandatory
+            )
+            if (newer && eligible) info else null
         }
     }
 
@@ -166,6 +197,8 @@ class AppUpdater(
     }
 
     private suspend fun fetchLatestRelease(repo: String): Result<UpdateInfo> = withContext(Dispatchers.IO) {
+        val supportedAbis = android.os.Build.SUPPORTED_ABIS?.toList().orEmpty()
+
         // Primary: direct version.json from latest release (bypasses GitHub API CGNAT rate limit)
         try {
             val directUrl = "https://github.com/$repo/releases/latest/download/version.json"
@@ -177,13 +210,9 @@ class AppUpdater(
                 if (resp.isSuccessful) {
                     val body = resp.body?.string().orEmpty().trim()
                     if (body.startsWith("{")) {
-                        val obj = JsonParser.parseString(body).asJsonObject
-                        val ver = obj.get("version")?.asString?.removePrefix("v")?.trim().orEmpty()
-                        val apkUrl = obj.get("url")?.asString.orEmpty()
-                        val notes = obj.get("notes")?.asString.orEmpty()
-                        val sha256 = obj.get("sha256")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
-                        if (ver.isNotBlank() && apkUrl.isNotBlank()) {
-                            return@withContext Result.success(UpdateInfo(ver, apkUrl, notes, sha256))
+                        val parsed = parseVersionJson(body, supportedAbis, BuildConfig.VERSION_CODE)
+                        if (parsed != null) {
+                            return@withContext Result.success(parsed)
                         }
                     }
                 }
@@ -192,7 +221,7 @@ class AppUpdater(
             // Fall through to GitHub API fallback
         }
 
-        // Fallback: GitHub Releases API
+        // Fallback: GitHub Releases API (prefers ABI-matched APK before universal APK)
         try {
             val req = Request.Builder()
                 .url("https://api.github.com/repos/$repo/releases/latest")
@@ -215,21 +244,22 @@ class AppUpdater(
                 val notes = root.get("body")?.asString.orEmpty().trim()
                 val assets = root.getAsJsonArray("assets")
 
-                var apkUrl = ""
+                val apkAssets = LinkedHashMap<String, String>()
                 if (assets != null) {
                     for (el in assets) {
                         val obj = el.asJsonObject
                         val name = obj.get("name")?.asString.orEmpty()
-                        if (name.endsWith(".apk", ignoreCase = true)) {
-                            apkUrl = obj.get("browser_download_url")?.asString.orEmpty()
-                            break
+                        val dl = obj.get("browser_download_url")?.asString.orEmpty()
+                        if (name.endsWith(".apk", ignoreCase = true) && dl.isNotBlank()) {
+                            apkAssets[name] = dl
                         }
                     }
                 }
+                val (selectedAbi, apkUrl) = selectApkFromReleaseAssets(supportedAbis, apkAssets)
                 if (tag.isBlank() || apkUrl.isBlank()) {
                     return@withContext Result.failure(Exception("APK não encontrado na Release"))
                 }
-                Result.success(UpdateInfo(tag, apkUrl, notes))
+                Result.success(UpdateInfo(versionName = tag, downloadUrl = apkUrl, releaseNotes = notes, selectedAbi = selectedAbi))
             }
         } catch (ssl: SSLException) {
             val detail = ssl.cause?.message ?: ssl.message ?: "handshake falhou"
@@ -240,22 +270,33 @@ class AppUpdater(
     }
 
     private fun showUpdateDialog(scope: CoroutineScope, info: UpdateInfo) {
+        val abiSuffix = if (info.selectedAbi.isNotBlank()) " (${info.selectedAbi})" else ""
         val msg = buildString {
-            append("Nova versão disponível: v${info.versionName}\n")
+            append("Nova versão disponível: v${info.versionName}$abiSuffix\n")
             append("Versão atual: v${BuildConfig.VERSION_NAME}")
+            if (info.isMandatory) {
+                append("\n\n⚠️ Esta atualização é obrigatória para continuar usando o aplicativo.")
+            }
             if (info.releaseNotes.isNotBlank()) {
                 append("\n\n${info.releaseNotes}")
             }
         }
 
-        AlertDialog.Builder(activity)
-            .setTitle("Atualização disponível")
+        val builder = AlertDialog.Builder(activity)
+            .setTitle(if (info.isMandatory) "Atualização obrigatória" else "Atualização disponível")
             .setMessage(msg)
+            .setCancelable(!info.isMandatory)
             .setPositiveButton("Atualizar agora") { _, _ ->
-                downloadAndInstall(scope, info.downloadUrl, info.sha256)
+                downloadAndInstall(scope, info.downloadUrl, info.sha256) {
+                    if (info.isMandatory && !activity.isFinishing && !activity.isDestroyed) {
+                        showUpdateDialog(scope, info)
+                    }
+                }
             }
-            .setNegativeButton("Depois", null)
-            .show()
+        if (!info.isMandatory) {
+            builder.setNegativeButton("Depois", null)
+        }
+        builder.show()
     }
 
     private fun downloadAndInstall(
@@ -427,6 +468,105 @@ class AppUpdater(
                 if (r < c) return false
             }
             return false
+        }
+
+        internal fun isEligibleForRollout(
+            rolloutPercent: Int,
+            deviceBucket: Int,
+            isManualCheck: Boolean,
+            isMandatory: Boolean
+        ): Boolean {
+            if (isMandatory || isManualCheck) return true
+            val clamped = rolloutPercent.coerceIn(0, 100)
+            if (clamped >= 100) return true
+            if (clamped <= 0) return false
+            return (deviceBucket.coerceIn(0, 99)) < clamped
+        }
+
+        internal fun selectBestAbiAsset(
+            supportedAbis: List<String>,
+            abiAssets: Map<String, com.streamx.lite.model.AbiApkAsset>,
+            fallbackUrl: String,
+            fallbackSha256: String
+        ): com.streamx.lite.model.AbiApkAsset? {
+            for (abi in supportedAbis) {
+                val match = abiAssets[abi]
+                if (match != null && match.url.isNotBlank()) {
+                    return match
+                }
+            }
+            if (fallbackUrl.isNotBlank()) {
+                return com.streamx.lite.model.AbiApkAsset("universal", fallbackUrl, fallbackSha256)
+            }
+            return abiAssets.values.firstOrNull { it.url.isNotBlank() }
+        }
+
+        internal fun selectApkFromReleaseAssets(
+            supportedAbis: List<String>,
+            apkAssetsByName: Map<String, String>
+        ): Pair<String, String> {
+            for (abi in supportedAbis) {
+                val hit = apkAssetsByName.entries.firstOrNull { (name, _) ->
+                    name.contains(abi, ignoreCase = true) && name.endsWith(".apk", ignoreCase = true)
+                }
+                if (hit != null) return abi to hit.value
+            }
+            val universal = apkAssetsByName.entries.firstOrNull { (name, _) ->
+                !name.contains("arm64-v8a", ignoreCase = true) &&
+                    !name.contains("armeabi-v7a", ignoreCase = true) &&
+                    !name.contains("x86", ignoreCase = true)
+            } ?: apkAssetsByName.entries.firstOrNull()
+            return if (universal != null) "" to universal.value else "" to ""
+        }
+
+        internal fun parseVersionJson(
+            rawJson: String,
+            supportedAbis: List<String>,
+            installedVersionCode: Int
+        ): UpdateInfo? {
+            return try {
+                val obj = JsonParser.parseString(rawJson).asJsonObject
+                val ver = obj.get("version")?.takeIf { !it.isJsonNull }?.asString?.removePrefix("v")?.trim().orEmpty()
+                val fallbackUrl = obj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                val notes = obj.get("notes")?.takeIf { !it.isJsonNull }?.asString.orEmpty()
+                val fallbackSha = obj.get("sha256")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                val verCode = obj.get("versionCode")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                val minReqCode = obj.get("minRequiredVersionCode")?.takeIf { !it.isJsonNull }?.asInt ?: 0
+                val rolloutPct = (obj.get("rolloutPercent")?.takeIf { !it.isJsonNull }?.asInt ?: 100).coerceIn(0, 100)
+
+                val abiMap = LinkedHashMap<String, com.streamx.lite.model.AbiApkAsset>()
+                if (obj.has("abis") && obj.get("abis").isJsonObject) {
+                    val abisObj = obj.getAsJsonObject("abis")
+                    for (abiKey in abisObj.keySet()) {
+                        val el = abisObj.get(abiKey)
+                        if (el != null && el.isJsonObject) {
+                            val aObj = el.asJsonObject
+                            val u = aObj.get("url")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                            val s = aObj.get("sha256")?.takeIf { !it.isJsonNull }?.asString?.trim().orEmpty()
+                            if (u.isNotBlank()) {
+                                abiMap[abiKey] = com.streamx.lite.model.AbiApkAsset(abiKey, u, s)
+                            }
+                        }
+                    }
+                }
+
+                val chosen = selectBestAbiAsset(supportedAbis, abiMap, fallbackUrl, fallbackSha) ?: return null
+                if (ver.isBlank() || chosen.url.isBlank()) return null
+                val mandatory = minReqCode > 0 && installedVersionCode < minReqCode
+                UpdateInfo(
+                    versionName = ver,
+                    downloadUrl = chosen.url,
+                    releaseNotes = notes,
+                    sha256 = chosen.sha256,
+                    versionCode = verCode,
+                    minRequiredVersionCode = minReqCode,
+                    rolloutPercent = rolloutPct,
+                    selectedAbi = if (chosen.abi == "universal") "" else chosen.abi,
+                    isMandatory = mandatory
+                )
+            } catch (_: Exception) {
+                null
+            }
         }
     }
 

@@ -2,15 +2,20 @@ package com.streamx.lite.data
 
 import android.content.ContentValues
 import android.content.Context
+import android.database.Cursor
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import com.streamx.lite.model.CategoryItem
+import com.streamx.lite.model.EpgReminder
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 import org.json.JSONArray
 import org.json.JSONObject
 
-class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.db", null, 6) {
+class IptvDatabase(
+    context: Context,
+    val profileId: String = PrefsManager.DEFAULT_PROFILE_ID
+) : SQLiteOpenHelper(context, dbNameForProfile(profileId), null, 7) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -41,6 +46,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                 icon_url TEXT NOT NULL,
                 ext TEXT NOT NULL,
                 search_name TEXT NOT NULL DEFAULT '',
+                tv_archive INTEGER NOT NULL DEFAULT 0,
+                tv_archive_duration INTEGER NOT NULL DEFAULT 0,
                 PRIMARY KEY (stream_id, type)
             )
             """.trimIndent()
@@ -60,6 +67,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         createV2Tables(db)
         createV3Tables(db)
         createV4Tables(db)
+        createV7Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -75,6 +83,38 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         if (oldVersion < 6) {
             createV5SearchColumn(db)
         }
+        if (oldVersion < 7) {
+            upgradeToV7(db)
+        }
+    }
+
+    private fun upgradeToV7(db: SQLiteDatabase) {
+        try {
+            db.execSQL("ALTER TABLE streams ADD COLUMN tv_archive INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Throwable) {
+        }
+        try {
+            db.execSQL("ALTER TABLE streams ADD COLUMN tv_archive_duration INTEGER NOT NULL DEFAULT 0")
+        } catch (_: Throwable) {
+        }
+        createV7Tables(db)
+    }
+
+    private fun createV7Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS epg_reminders (
+                id TEXT PRIMARY KEY,
+                stream_id TEXT NOT NULL,
+                channel_name TEXT NOT NULL,
+                category_id TEXT NOT NULL,
+                program_title TEXT NOT NULL,
+                start_ms INTEGER NOT NULL,
+                start_label TEXT NOT NULL,
+                auto_switch INTEGER NOT NULL DEFAULT 0
+            )
+            """.trimIndent()
+        )
     }
 
     private fun createV5SearchColumn(db: SQLiteDatabase) {
@@ -204,6 +244,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                     icon_url TEXT NOT NULL,
                     ext TEXT NOT NULL,
                     search_name TEXT NOT NULL DEFAULT '',
+                    tv_archive INTEGER NOT NULL DEFAULT 0,
+                    tv_archive_duration INTEGER NOT NULL DEFAULT 0,
                     PRIMARY KEY (stream_id, type)
                 )
                 """.trimIndent()
@@ -222,8 +264,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             db.execSQL("INSERT OR REPLACE INTO categories (id, type, name) SELECT id, type, name FROM categories_staging")
             db.delete("streams", null, null)
             db.execSQL(
-                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name) " +
-                    "SELECT stream_id, type, name, category_id, icon_url, ext, search_name FROM streams_staging ORDER BY rowid ASC"
+                "INSERT OR REPLACE INTO streams (stream_id, type, name, category_id, icon_url, ext, search_name, tv_archive, tv_archive_duration) " +
+                    "SELECT stream_id, type, name, category_id, icon_url, ext, search_name, tv_archive, tv_archive_duration FROM streams_staging ORDER BY rowid ASC"
             )
             db.execSQL("DROP TABLE IF EXISTS categories_staging")
             db.execSQL("DROP TABLE IF EXISTS streams_staging")
@@ -269,11 +311,22 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    private fun readStreamRow(c: Cursor): StreamItem = StreamItem(
+        streamId = c.getString(0),
+        name = c.getString(1),
+        type = c.getString(2),
+        categoryId = c.getString(3),
+        iconUrl = c.getString(4) ?: "",
+        containerExtension = c.getString(5) ?: "",
+        isFavorite = c.getInt(6) == 1,
+        tvArchive = c.getInt(7) == 1,
+        tvArchiveDays = c.getInt(8)
+    )
+
     fun getStreamById(streamId: String, type: String): StreamItem? {
         val db = readableDatabase
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             WHERE s.stream_id = ? AND s.type = ?
@@ -281,15 +334,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         """.trimIndent()
         db.rawQuery(sql, arrayOf(streamId, type)).use { c ->
             if (c.moveToFirst()) {
-                return StreamItem(
-                    streamId = c.getString(0),
-                    name = c.getString(1),
-                    type = c.getString(2),
-                    categoryId = c.getString(3),
-                    iconUrl = c.getString(4),
-                    containerExtension = c.getString(5),
-                    isFavorite = c.getInt(6) == 1
-                )
+                return readStreamRow(c)
             }
         }
         return null
@@ -380,8 +425,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val inMemoryFilter = filterAffiliates || applyQualityFilter
         val limitClause = if (inMemoryFilter) "" else "LIMIT $limit OFFSET $offset"
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -402,7 +446,6 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             db.rawQuery(sql, args.toTypedArray()).use { c ->
                 var skipped = 0
                 while (c.moveToNext()) {
-                    val sid = c.getString(0)
                     val name = c.getString(1)
                     var itemToAdd: StreamItem? = null
                     if (filterAffiliates) {
@@ -416,17 +459,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
                             continue
                         }
                     }
-                    list.add(
-                        itemToAdd ?: StreamItem(
-                            streamId = sid,
-                            name = name,
-                            type = c.getString(2),
-                            categoryId = c.getString(3),
-                            iconUrl = c.getString(4) ?: "",
-                            containerExtension = c.getString(5) ?: "",
-                            isFavorite = c.getInt(6) == 1
-                        )
-                    )
+                    list.add(itemToAdd ?: readStreamRow(c))
                     if (filterAffiliates && list.size >= limit) break
                 }
             }
@@ -446,17 +479,8 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
 
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
-                val sid = c.getString(0)
                 val name = c.getString(1)
-                var item = StreamItem(
-                    streamId = sid,
-                    name = name,
-                    type = c.getString(2),
-                    categoryId = c.getString(3),
-                    iconUrl = c.getString(4) ?: "",
-                    containerExtension = c.getString(5) ?: "",
-                    isFavorite = c.getInt(6) == 1
-                )
+                var item = readStreamRow(c)
                 if (filterAffiliates) {
                     val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
                     if (fam != null && preferredItems.containsKey(fam)) {
@@ -526,8 +550,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             where.append("AND pb.category_id IS NULL ")
         }
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -537,15 +560,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         """.trimIndent()
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             if (c.moveToFirst()) {
-                return StreamItem(
-                    streamId = c.getString(0),
-                    name = c.getString(1),
-                    type = c.getString(2),
-                    categoryId = c.getString(3),
-                    iconUrl = c.getString(4) ?: "",
-                    containerExtension = c.getString(5) ?: "",
-                    isFavorite = c.getInt(6) == 1
-                )
+                return readStreamRow(c)
             }
         }
         return null
@@ -602,8 +617,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         args.add(currentRowId.toString())
 
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -614,15 +628,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
 
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             if (c.moveToFirst()) {
-                return StreamItem(
-                    streamId = c.getString(0),
-                    name = c.getString(1),
-                    type = c.getString(2),
-                    categoryId = c.getString(3),
-                    iconUrl = c.getString(4) ?: "",
-                    containerExtension = c.getString(5) ?: "",
-                    isFavorite = c.getInt(6) == 1
-                )
+                return readStreamRow(c)
             }
         }
         return null
@@ -648,6 +654,27 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         }
     }
 
+    fun getFavoriteStreams(limit: Int = 24, hideBlocked: Boolean = false): List<StreamItem> {
+        val out = ArrayList<StreamItem>()
+        val db = readableDatabase
+        val blockedClause = if (hideBlocked) "AND pb.category_id IS NULL" else ""
+        val sql = """
+            SELECT $STREAM_SELECT_COLS
+            FROM favorites f
+            INNER JOIN streams s ON s.stream_id = f.stream_id AND s.type = f.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            WHERE 1=1 $blockedClause
+            ORDER BY CASE s.type WHEN 'live' THEN 0 WHEN 'vod' THEN 1 ELSE 2 END, s.name COLLATE NOCASE ASC
+            LIMIT ?
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) {
+                out.add(readStreamRow(c))
+            }
+        }
+        return out
+    }
+
     // --- Watch History (Resume VOD / Series) ---
     fun saveWatchPosition(streamId: String, type: String, positionMs: Long, durationMs: Long) {
         val db = writableDatabase
@@ -666,6 +693,42 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         db.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
     }
 
+    /**
+     * Keeps a Series entry in "Continue Watching" after finishing an episode when more episodes remain,
+     * or removes the series from "Continue Watching" once the final episode has been watched.
+     */
+    fun onSeriesEpisodeCompleted(episodeId: String, seriesId: String, hasMoreEpisodes: Boolean) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            if (episodeId.isNotBlank()) {
+                db.delete("watch_history", "stream_id = ? AND type = ?", arrayOf(episodeId, StreamType.SERIES))
+                markEpisodeWatched(episodeId, seriesId)
+            }
+            if (seriesId.isNotBlank()) {
+                if (hasMoreEpisodes) {
+                    val cv = ContentValues().apply {
+                        put("stream_id", seriesId)
+                        put("type", StreamType.SERIES)
+                        put("position_ms", 30_000L)
+                        put("duration_ms", 2_700_000L)
+                        put("updated_at", System.currentTimeMillis())
+                    }
+                    db.insertWithOnConflict("watch_history", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+                } else {
+                    db.delete("watch_history", "stream_id = ? AND type = ?", arrayOf(seriesId, StreamType.SERIES))
+                }
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun removeWatchHistory(streamId: String, type: String) {
+        writableDatabase.delete("watch_history", "stream_id = ? AND type = ?", arrayOf(streamId, type))
+    }
+
     fun getWatchPosition(streamId: String, type: String): Long {
         val db = readableDatabase
         db.rawQuery(
@@ -674,6 +737,27 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         ).use { c ->
             return if (c.moveToFirst()) c.getLong(0) else 0L
         }
+    }
+
+    fun getWatchEntries(limit: Int = 20): List<Triple<StreamItem, Long, Long>> {
+        val out = ArrayList<Triple<StreamItem, Long, Long>>()
+        val db = readableDatabase
+        val sql = """
+            SELECT $STREAM_SELECT_COLS, w.position_ms, w.duration_ms
+            FROM watch_history w
+            INNER JOIN streams s ON s.stream_id = w.stream_id AND s.type = w.type
+            LEFT JOIN favorites f ON f.stream_id = s.stream_id AND f.type = s.type
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            WHERE s.type IN ('vod', 'series') AND pb.category_id IS NULL
+            ORDER BY w.updated_at DESC
+            LIMIT ?
+        """.trimIndent()
+        db.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+            while (c.moveToNext()) {
+                out.add(Triple(readStreamRow(c), c.getLong(9), c.getLong(10)))
+            }
+        }
+        return out
     }
 
     fun getWatchProgressMap(): Map<String, Int> {
@@ -697,30 +781,83 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         return out
     }
 
-    fun getContinueWatchingStreams(limit: Int = 30): List<StreamItem> {
+    fun getContinueWatchingStreams(
+        limit: Int = 30,
+        hideBlocked: Boolean = false,
+        typeFilter: String? = null
+    ): List<StreamItem> {
         val out = ArrayList<StreamItem>()
         val db = readableDatabase
+        val args = ArrayList<String>()
+        val where = StringBuilder("WHERE s.type IN ('vod', 'series') ")
+        if (!typeFilter.isNullOrBlank()) {
+            where.append("AND s.type = ? ")
+            args.add(typeFilter)
+        }
+        if (hideBlocked) {
+            where.append("AND pb.category_id IS NULL ")
+        }
+        args.add(limit.toString())
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM watch_history w
             INNER JOIN streams s ON s.stream_id = w.stream_id AND s.type = w.type
             LEFT JOIN favorites f ON f.stream_id = s.stream_id AND f.type = s.type
-            WHERE s.type IN ('vod', 'series')
+            LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            $where
             ORDER BY w.updated_at DESC
             LIMIT ?
         """.trimIndent()
-        db.rawQuery(sql, arrayOf(limit.toString())).use { c ->
+        db.rawQuery(sql, args.toTypedArray()).use { c ->
+            while (c.moveToNext()) {
+                out.add(readStreamRow(c))
+            }
+        }
+        return out
+    }
+
+    // --- Persistent EPG Reminders ---
+    fun upsertEpgReminder(reminder: EpgReminder) {
+        val cv = ContentValues().apply {
+            put("id", reminder.id)
+            put("stream_id", reminder.streamId)
+            put("channel_name", reminder.channelName)
+            put("category_id", reminder.categoryId)
+            put("program_title", reminder.programTitle)
+            put("start_ms", reminder.startMs)
+            put("start_label", reminder.startLabel)
+            put("auto_switch", if (reminder.autoSwitch) 1 else 0)
+        }
+        writableDatabase.insertWithOnConflict("epg_reminders", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    fun deleteEpgReminder(reminderId: String) {
+        writableDatabase.delete("epg_reminders", "id = ?", arrayOf(reminderId))
+    }
+
+    fun pruneExpiredEpgReminders(cutoffMs: Long = System.currentTimeMillis() - 60_000L) {
+        writableDatabase.delete("epg_reminders", "start_ms < ?", arrayOf(cutoffMs.toString()))
+    }
+
+    fun getUpcomingEpgReminders(nowMs: Long = System.currentTimeMillis()): List<EpgReminder> {
+        val out = ArrayList<EpgReminder>()
+        readableDatabase.rawQuery(
+            "SELECT id, stream_id, channel_name, category_id, program_title, start_ms, start_label, auto_switch " +
+                "FROM epg_reminders WHERE start_ms > ? ORDER BY start_ms ASC",
+            arrayOf((nowMs - 30_000L).toString())
+        ).use { c ->
             while (c.moveToNext()) {
                 out.add(
-                    StreamItem(
-                        streamId = c.getString(0),
-                        name = c.getString(1),
-                        type = c.getString(2),
+                    EpgReminder(
+                        id = c.getString(0),
+                        profileId = profileId,
+                        streamId = c.getString(1),
+                        channelName = c.getString(2),
                         categoryId = c.getString(3),
-                        iconUrl = c.getString(4),
-                        containerExtension = c.getString(5),
-                        isFavorite = c.getInt(6) == 1
+                        programTitle = c.getString(4),
+                        startMs = c.getLong(5),
+                        startLabel = c.getString(6),
+                        autoSwitch = c.getInt(7) == 1
                     )
                 )
             }
@@ -853,8 +990,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             where.append("AND pb.category_id IS NULL ")
         }
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -864,17 +1000,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         """.trimIndent()
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
-                list.add(
-                    StreamItem(
-                        streamId = c.getString(0),
-                        name = c.getString(1),
-                        type = c.getString(2),
-                        categoryId = c.getString(3),
-                        iconUrl = c.getString(4) ?: "",
-                        containerExtension = c.getString(5) ?: "",
-                        isFavorite = c.getInt(6) == 1
-                    )
-                )
+                list.add(readStreamRow(c))
             }
         }
         return list
@@ -1104,8 +1230,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val db = readableDatabase
         val where = if (hideBlocked) "WHERE s.type = ? AND pb.category_id IS NULL" else "WHERE s.type = ?"
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -1116,17 +1241,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
             while (c.moveToNext()) {
                 val name = c.getString(1)
                 if (XmltvEpgFallback.getNetworkFamilyKey(name) == familyKey) {
-                    list.add(
-                        StreamItem(
-                            streamId = c.getString(0),
-                            name = name,
-                            type = c.getString(2),
-                            categoryId = c.getString(3),
-                            iconUrl = c.getString(4) ?: "",
-                            containerExtension = c.getString(5) ?: "",
-                            isFavorite = c.getInt(6) == 1
-                        )
-                    )
+                    list.add(readStreamRow(c))
                 }
             }
         }
@@ -1172,8 +1287,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         args.add(" ${tokens[0]}")
 
         val sql = """
-            SELECT s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext,
-                   CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav
+            SELECT $STREAM_SELECT_COLS
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
@@ -1191,17 +1305,7 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
         val list = ArrayList<StreamItem>(limit)
         db.rawQuery(sql, args.toTypedArray()).use { c ->
             while (c.moveToNext()) {
-                list.add(
-                    StreamItem(
-                        streamId = c.getString(0),
-                        name = c.getString(1),
-                        type = c.getString(2),
-                        categoryId = c.getString(3),
-                        iconUrl = c.getString(4) ?: "",
-                        containerExtension = c.getString(5) ?: "",
-                        isFavorite = c.getInt(6) == 1
-                    )
-                )
+                list.add(readStreamRow(c))
             }
         }
         return list
@@ -1210,6 +1314,20 @@ class IptvDatabase(context: Context) : SQLiteOpenHelper(context, "streamx_lite.d
     fun normalizeForSearch(input: String): String = Companion.normalizeForSearch(input)
 
     companion object {
+        private const val STREAM_SELECT_COLS =
+            "s.stream_id, s.name, s.type, s.category_id, s.icon_url, s.ext, " +
+                "CASE WHEN f.stream_id IS NOT NULL THEN 1 ELSE 0 END AS is_fav, " +
+                "s.tv_archive, s.tv_archive_duration"
+
+        internal fun dbNameForProfile(profileId: String): String {
+            val clean = profileId.trim().replace(Regex("[^a-zA-Z0-9_-]"), "")
+            return if (clean.isBlank() || clean == PrefsManager.DEFAULT_PROFILE_ID) {
+                "streamx_lite.db"
+            } else {
+                "streamx_profile_$clean.db"
+            }
+        }
+
         private val TIER_4K_RE = Regex("""(^|[^A-Z0-9])(4K|UHD|2160P)([^A-Z0-9]|$)""")
         private val TIER_FHD_RE = Regex("""(^|[^A-Z0-9])(FHD|FULL\s*HD|1080P)([^A-Z0-9]|$)""")
         private val TIER_HD_RE = Regex("""(^|[^A-Z0-9])(HD|720P)([^A-Z0-9]|$)""")

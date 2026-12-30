@@ -75,8 +75,8 @@ class TimelineEpgAdapter(
         holder.logoJob?.cancel()
 
         holder.binding.root.isSelected = item.streamId == activeStreamId
-        holder.binding.tvTlNum.text = String.format("%03d", position + 1)
-        holder.binding.tvTlChannelName.text = item.name
+        holder.binding.tvTlNum.text = String.format(java.util.Locale.US, "%03d", position + 1)
+        holder.binding.tvTlChannelName.text = if (item.tvArchive) "↺ ${item.name}" else item.name
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
         val boundId = item.streamId

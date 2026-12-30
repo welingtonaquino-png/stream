@@ -1,4 +1,7 @@
 -keep class com.streamx.lite.model.** { *; }
+-keep class com.streamx.lite.work.** { *; }
+-keep class com.streamx.lite.epg.** { *; }
+-keep class com.streamx.lite.ui.main.MainCatalogViewModel { *; }
 -keep class org.videolan.libvlc.** { *; }
 -dontwarn org.videolan.libvlc.**
 -dontwarn okhttp3.**

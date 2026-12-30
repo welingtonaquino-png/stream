@@ -276,7 +276,7 @@ class QuickChannelAdapter(
         val isActive = item.streamId == activeId
         holder.binding.root.isSelected = isActive
         holder.binding.tvQuickLiveDot.visibility = if (isActive) View.VISIBLE else View.GONE
-        holder.binding.tvQuickNum.text = String.format("%03d", position + 1)
+        holder.binding.tvQuickNum.text = String.format(java.util.Locale.US, "%03d", position + 1)
         holder.binding.tvQuickName.text = item.name
 
         val quickMonogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
@@ -411,9 +411,9 @@ class ChannelGuideAdapter(
         val isPlayingNow = item.streamId == activeStreamId
         holder.binding.root.isSelected = isPlayingNow
         holder.binding.dotLivePlaying.visibility = if (isPlayingNow && item.type == StreamType.LIVE) View.VISIBLE else View.GONE
-        holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
+        holder.binding.tvChannelNum.text = String.format(java.util.Locale.US, "%03d", position + 1)
         val (cleanName, qualityTag) = splitChannelQuality(item.name)
-        holder.binding.tvName.text = cleanName
+        holder.binding.tvName.text = if (item.tvArchive && item.type == StreamType.LIVE) "↺ $cleanName" else cleanName
         if (qualityTag != null && item.type == StreamType.LIVE) {
             holder.binding.tvQualityBadge.text = qualityTag
             holder.binding.tvQualityBadge.visibility = View.VISIBLE
@@ -829,7 +829,7 @@ class EpisodeAdapter(
         holder.binding.tvEpWatchedBadge.visibility = if (watched) View.VISIBLE else View.GONE
 
         val metaParts = ArrayList<String>()
-        metaParts.add("T${ep.season} • E${String.format("%02d", ep.episodeNum)}")
+        metaParts.add("T${ep.season} • E${String.format(java.util.Locale.US, "%02d", ep.episodeNum)}")
         if (ep.duration.isNotBlank()) metaParts.add(ep.duration)
         if (!watched && pct > 0) metaParts.add("Em $pct%")
         holder.binding.tvEpMeta.text = metaParts.joinToString("  •  ")
