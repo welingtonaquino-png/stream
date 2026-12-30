@@ -39,7 +39,7 @@ jobs:
           distribution: 'temurin'
 
       - name: Setup Gradle (with Build & Dependency Cache)
-        uses: gradle/actions/setup-gradle@v5
+        uses: gradle/actions/setup-gradle@v6
         with:
           gradle-version: '8.7'
           cache-disabled: false
