@@ -34,6 +34,14 @@ class CategoryAdapter(
     private val onLongClick: (CategoryItem) -> Unit = {}
 ) : RecyclerView.Adapter<CategoryAdapter.VH>() {
 
+    companion object {
+        internal val CLEAN_CAT_PREFIX_RE = Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+""")
+        internal fun cleanCategoryDisplayName(raw: String): String {
+            val cleaned = CLEAN_CAT_PREFIX_RE.replace(raw, "").trim()
+            return if (cleaned.isNotEmpty()) cleaned else raw.trim()
+        }
+    }
+
     private val items = ArrayList<CategoryItem>()
     private var selectedId: String = "ALL"
 
@@ -45,8 +53,23 @@ class CategoryAdapter(
     }
 
     fun setSelected(id: String) {
+        if (selectedId == id) return
+        val oldId = selectedId
         selectedId = id
-        notifyDataSetChanged()
+        val oldIdx = items.indexOfFirst { it.id == oldId }
+        val newIdx = items.indexOfFirst { it.id == id }
+        if (oldIdx >= 0) notifyItemChanged(oldIdx, "SELECTED")
+        if (newIdx >= 0) notifyItemChanged(newIdx, "SELECTED")
+    }
+
+    override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains("SELECTED")) {
+            val isSel = items[position].id == selectedId
+            holder.binding.root.isSelected = isSel
+            holder.binding.viewCatAccentBar.visibility = if (isSel) View.VISIBLE else View.INVISIBLE
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
     }
 
     inner class VH(val binding: ItemCategoryBinding) : RecyclerView.ViewHolder(binding.root)
@@ -54,13 +77,6 @@ class CategoryAdapter(
     override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
         val b = ItemCategoryBinding.inflate(LayoutInflater.from(parent.context), parent, false)
         return VH(b)
-    }
-
-    private fun cleanCategoryDisplayName(raw: String): String {
-        val cleaned = raw
-            .replace(Regex("""(?i)^(?:\[?\s*(?:CANAIS|CANAL|TV|LIVE|BR|BRA|BRASIL)\s*\]?\s*[\|\-:•/]+\s*)+"""), "")
-            .trim()
-        return if (cleaned.isNotEmpty()) cleaned else raw.trim()
     }
 
     override fun onBindViewHolder(holder: VH, position: Int) {
@@ -260,7 +276,7 @@ class QuickChannelAdapter(
         val isActive = item.streamId == activeId
         holder.binding.root.isSelected = isActive
         holder.binding.tvQuickLiveDot.visibility = if (isActive) View.VISIBLE else View.GONE
-        holder.binding.tvQuickNum.text = String.format("%03d", position + 1)
+        holder.binding.tvQuickNum.text = String.format(java.util.Locale.US, "%03d", position + 1)
         holder.binding.tvQuickName.text = item.name
 
         val quickMonogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
@@ -322,6 +338,15 @@ class ChannelGuideAdapter(
     private val onToggleFavorite: (StreamItem, Int) -> Unit
 ) : RecyclerView.Adapter<ChannelGuideAdapter.VH>() {
 
+    companion object {
+        private val QUAL_4K_RE = Regex("""(?:^|[\s\[\(\|\-])(4K|UHD|2160P)(?:$|[\s\]\)\|\-])""")
+        private val QUAL_FHD_RE = Regex("""(?:^|[\s\[\(\|\-])(FHD|FULL\s*HD|1080P)(?:$|[\s\]\)\|\-])""")
+        private val QUAL_HD_RE = Regex("""(?:^|[\s\[\(\|\-])(HD|720P)(?:$|[\s\]\)\|\-])""")
+        private val QUAL_SD_RE = Regex("""(?:^|[\s\[\(\|\-])(SD|480P)(?:$|[\s\]\)\|\-])""")
+        private val QUAL_STRIP_RE = Regex("""(?i)[\s\[\(\|\-]*(?:4K|UHD|2160P|FULL\s*HD|FHD|1080P|720P|480P| HD | SD )[\s\]\)\|\-]*""")
+        private val MULTI_SPACE_RE = Regex("""\s+""")
+    }
+
     private val items = ArrayList<StreamItem>()
     private var activeStreamId: String = ""
 
@@ -349,7 +374,10 @@ class ChannelGuideAdapter(
 
     override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
         if (payloads.contains("ACTIVE")) {
-            holder.binding.root.isSelected = items[position].streamId == activeStreamId
+            val item = items.getOrNull(position) ?: return
+            val isPlayingNow = item.streamId == activeStreamId
+            holder.binding.root.isSelected = isPlayingNow
+            holder.binding.dotLivePlaying.visibility = if (isPlayingNow && item.type == StreamType.LIVE) View.VISIBLE else View.GONE
             return
         }
         super.onBindViewHolder(holder, position, payloads)
@@ -383,9 +411,9 @@ class ChannelGuideAdapter(
         val isPlayingNow = item.streamId == activeStreamId
         holder.binding.root.isSelected = isPlayingNow
         holder.binding.dotLivePlaying.visibility = if (isPlayingNow && item.type == StreamType.LIVE) View.VISIBLE else View.GONE
-        holder.binding.tvChannelNum.text = String.format("%03d", position + 1)
+        holder.binding.tvChannelNum.text = String.format(java.util.Locale.US, "%03d", position + 1)
         val (cleanName, qualityTag) = splitChannelQuality(item.name)
-        holder.binding.tvName.text = cleanName
+        holder.binding.tvName.text = if (item.tvArchive && item.type == StreamType.LIVE) "↺ $cleanName" else cleanName
         if (qualityTag != null && item.type == StreamType.LIVE) {
             holder.binding.tvQualityBadge.text = qualityTag
             holder.binding.tvQualityBadge.visibility = View.VISIBLE
@@ -413,26 +441,37 @@ class ChannelGuideAdapter(
         holder.binding.btnFavorite.text = if (item.isFavorite) "★" else "☆"
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = false)
+        val boundId = item.streamId
+
+        fun isStillBound(): Boolean {
+            val idx = holder.bindingAdapterPosition
+            return idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId
+        }
 
         fun triggerLogoFallback() {
+            if (!isStillBound()) return
             val cachedFallback = artworkResolver.getCachedFallback(item)
             if (!cachedFallback.isNullOrBlank()) {
-                items[position] = items[position].copy(iconUrl = cachedFallback)
-                holder.binding.ivLogo.load(cachedFallback) {
-                    size(96, 96)
-                    crossfade(false)
-                    placeholder(monogram)
-                    error(monogram)
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = cachedFallback)
+                    holder.binding.ivLogo.load(cachedFallback) {
+                        size(96, 96)
+                        crossfade(false)
+                        placeholder(monogram)
+                        error(monogram)
+                    }
                 }
                 return
             }
             holder.logoJob?.cancel()
             holder.logoJob = scope.launch {
                 delay(240L)
-                if (holder.bindingAdapterPosition != position) return@launch
+                if (!isStillBound()) return@launch
                 val fallback = artworkResolver.resolveFallback(item)
-                if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
-                    items[position] = items[position].copy(iconUrl = fallback)
+                val idx = holder.bindingAdapterPosition
+                if (!fallback.isNullOrBlank() && idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = fallback)
                     holder.binding.ivLogo.load(fallback) {
                         size(96, 96)
                         crossfade(false)
@@ -468,9 +507,9 @@ class ChannelGuideAdapter(
 
                 holder.epgJob = scope.launch {
                     delay(200L)
-                    if (holder.bindingAdapterPosition != position) return@launch
+                    if (!isStillBound()) return@launch
                     val epg = repo.getShortEpgNowNext(creds, item.streamId, item.name)
-                    if (holder.bindingAdapterPosition == position) {
+                    if (isStillBound()) {
                         bindEpg(holder.binding, epg)
                         if (holder.binding.root.hasFocus() || item.streamId == activeStreamId) {
                             onFocusChannel(item, epg)
@@ -496,7 +535,8 @@ class ChannelGuideAdapter(
             onClickChannel(item, repo.getCachedEpg(item.streamId, item.name))
         }
         holder.binding.btnFavorite.setOnClickListener {
-            onToggleFavorite(item, holder.bindingAdapterPosition)
+            val idx = holder.bindingAdapterPosition
+            if (idx != RecyclerView.NO_POSITION) onToggleFavorite(item, idx)
         }
     }
 
@@ -511,17 +551,14 @@ class ChannelGuideAdapter(
     private fun splitChannelQuality(raw: String): Pair<String, String?> {
         val u = raw.uppercase()
         val tag = when {
-            Regex("""(?:^|[\s\[\(\|\-])(4K|UHD|2160P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "4K"
-            Regex("""(?:^|[\s\[\(\|\-])(FHD|FULL\s*HD|1080P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "FHD"
-            Regex("""(?:^|[\s\[\(\|\-])(HD|720P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "HD"
-            Regex("""(?:^|[\s\[\(\|\-])(SD|480P)(?:$|[\s\]\)\|\-])""").containsMatchIn(u) -> "SD"
+            QUAL_4K_RE.containsMatchIn(u) -> "4K"
+            QUAL_FHD_RE.containsMatchIn(u) -> "FHD"
+            QUAL_HD_RE.containsMatchIn(u) -> "HD"
+            QUAL_SD_RE.containsMatchIn(u) -> "SD"
             else -> null
         }
         if (tag == null) return raw to null
-        val cleaned = raw
-            .replace(Regex("""(?i)[\s\[\(\|\-]*(?:4K|UHD|2160P|FULL\s*HD|FHD|1080P|720P|480P|HD|SD)[\s\]\)\|\-]*"""), " ")
-            .replace(Regex("""\s+"""), " ")
-            .trim()
+        val cleaned = MULTI_SPACE_RE.replace(QUAL_STRIP_RE.replace(raw, " "), " ").trim()
         return (if (cleaned.isNotEmpty()) cleaned else raw) to tag
     }
 
@@ -624,27 +661,38 @@ class PosterGridAdapter(
         }
 
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(item.name, isPoster = true)
+        val boundId = item.streamId
         holder.artJob?.cancel()
 
+        fun isStillBound(): Boolean {
+            val idx = holder.bindingAdapterPosition
+            return idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId
+        }
+
         fun triggerPosterFallback() {
+            if (!isStillBound()) return
             val cachedFallback = artworkResolver.getCachedFallback(item)
             if (!cachedFallback.isNullOrBlank()) {
-                items[position] = items[position].copy(iconUrl = cachedFallback)
-                holder.binding.ivPoster.load(cachedFallback) {
-                    size(220, 330)
-                    crossfade(false)
-                    placeholder(monogram)
-                    error(monogram)
+                val idx = holder.bindingAdapterPosition
+                if (idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = cachedFallback)
+                    holder.binding.ivPoster.load(cachedFallback) {
+                        size(220, 330)
+                        crossfade(false)
+                        placeholder(monogram)
+                        error(monogram)
+                    }
                 }
                 return
             }
             holder.artJob?.cancel()
             holder.artJob = scope.launch {
                 delay(240L)
-                if (holder.bindingAdapterPosition != position) return@launch
+                if (!isStillBound()) return@launch
                 val fallback = artworkResolver.resolveFallback(item)
-                if (!fallback.isNullOrBlank() && holder.bindingAdapterPosition == position) {
-                    items[position] = items[position].copy(iconUrl = fallback)
+                val idx = holder.bindingAdapterPosition
+                if (!fallback.isNullOrBlank() && idx != RecyclerView.NO_POSITION && idx < items.size && items[idx].streamId == boundId) {
+                    items[idx] = items[idx].copy(iconUrl = fallback)
                     holder.binding.ivPoster.load(fallback) {
                         size(220, 330)
                         crossfade(false)
@@ -668,15 +716,6 @@ class PosterGridAdapter(
             triggerPosterFallback()
         }
 
-        holder.binding.root.scaleX = 1f
-        holder.binding.root.scaleY = 1f
-        holder.binding.root.elevation = 0f
-        holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
-            val target = if (hasFocus) 1.05f else 1f
-            v.animate().scaleX(target).scaleY(target).setDuration(120).start()
-            v.elevation = if (hasFocus) 10f else 0f
-        }
-
         MotionUtils.resetTransforms(holder.binding.root)
         holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
             MotionUtils.animateFocusScale(v, hasFocus, scale = 1.07f, liftDp = 8f)
@@ -684,7 +723,8 @@ class PosterGridAdapter(
         }
         holder.binding.root.setOnClickListener { onClick(item) }
         holder.binding.btnPosterFav.setOnClickListener {
-            onToggleFavorite(item, holder.bindingAdapterPosition)
+            val idx = holder.bindingAdapterPosition
+            if (idx != RecyclerView.NO_POSITION) onToggleFavorite(item, idx)
         }
     }
 
@@ -720,6 +760,14 @@ class SeasonTabAdapter(
         return VH(b)
     }
 
+    override fun onBindViewHolder(holder: VH, position: Int, payloads: MutableList<Any>) {
+        if (payloads.contains("SELECTED")) {
+            holder.binding.root.isSelected = seasons[position] == selected
+            return
+        }
+        super.onBindViewHolder(holder, position, payloads)
+    }
+
     override fun onBindViewHolder(holder: VH, position: Int) {
         val season = seasons[position]
         val cnt = countsBySeason[season]
@@ -727,8 +775,13 @@ class SeasonTabAdapter(
         holder.binding.tvCategoryCount.visibility = View.GONE
         holder.binding.root.isSelected = season == selected
         holder.binding.root.setOnClickListener {
-            selected = season
-            notifyDataSetChanged()
+            if (selected != season) {
+                val oldIdx = seasons.indexOf(selected)
+                val newIdx = seasons.indexOf(season)
+                selected = season
+                if (oldIdx >= 0) notifyItemChanged(oldIdx, "SELECTED")
+                if (newIdx >= 0) notifyItemChanged(newIdx, "SELECTED")
+            }
             onSelect(season)
         }
     }
@@ -776,7 +829,7 @@ class EpisodeAdapter(
         holder.binding.tvEpWatchedBadge.visibility = if (watched) View.VISIBLE else View.GONE
 
         val metaParts = ArrayList<String>()
-        metaParts.add("T${ep.season} • E${String.format("%02d", ep.episodeNum)}")
+        metaParts.add("T${ep.season} • E${String.format(java.util.Locale.US, "%02d", ep.episodeNum)}")
         if (ep.duration.isNotBlank()) metaParts.add(ep.duration)
         if (!watched && pct > 0) metaParts.add("Em $pct%")
         holder.binding.tvEpMeta.text = metaParts.joinToString("  •  ")

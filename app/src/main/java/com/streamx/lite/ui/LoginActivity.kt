@@ -129,9 +129,11 @@ class LoginActivity : AppCompatActivity() {
         binding.btnCheckUpdate.text = "Verificar atualizações (v${BuildConfig.VERSION_NAME})"
         binding.btnCheckUpdate.setOnClickListener {
             Toast.makeText(this, "Verificando atualizações...", Toast.LENGTH_SHORT).show()
-            updater.checkForUpdate(lifecycleScope, BuildConfig.GITHUB_REPO, silentIfUpToDate = false)
+            updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = false)
         }
-        updater.checkForUpdate(lifecycleScope, BuildConfig.GITHUB_REPO, silentIfUpToDate = true)
+        if (!StartupGateActivity.checkedThisSession) {
+            updater.checkForUpdate(lifecycleScope, prefs.getUpdateRepo(), silentIfUpToDate = true)
+        }
     }
 
     private fun showM3uLoginDialog() {
@@ -158,47 +160,25 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun pullAccountFromTv(scannedUrl: String) {
-        val uri = try { Uri.parse(scannedUrl) } catch (_: Exception) { null }
-        val host = uri?.host.orEmpty()
-        val port = uri?.port ?: -1
-        val token = uri?.getQueryParameter("t").orEmpty()
-        if (uri == null || !scannedUrl.startsWith("http://") || host.isBlank() || port <= 0 || token.isBlank()) {
+        val endpoint = QrTransferHelper.parseQrEndpoint(scannedUrl)
+        if (endpoint == null) {
             Toast.makeText(this, "QR Code inválido. Gere o QR Code nas Configurações da TV Box.", Toast.LENGTH_LONG).show()
             return
         }
         binding.tvStatus.text = "Conectando à TV Box para puxar a conta..."
-        val exportUrl = "http://$host:$port/export?t=$token"
+        val app = application as StreamXApp
         lifecycleScope.launch(Dispatchers.IO) {
             try {
-                val client = (application as StreamXApp).okHttpClient
-                val body = client.newCall(Request.Builder().url(exportUrl).get().build()).execute().use { resp ->
-                    if (!resp.isSuccessful) throw IllegalStateException("TV Box sem conta ativa (${resp.code}).")
-                    resp.body?.string().orEmpty()
-                }
-                val obj = JSONObject(body)
-                val mode = obj.optString("mode", "xtream")
-                val server = obj.optString("server").trim()
-                val user = obj.optString("username").trim()
-                val pass = obj.optString("password").trim()
-                val syncData = obj.optJSONObject("sync_data")
-                val newCreds = when {
-                    mode == "m3u" || user == Credentials.M3U_USER_SENTINEL -> {
-                        if (server.isBlank()) null else Credentials.forM3u(server)
-                    }
-                    server.isNotBlank() && user.isNotBlank() && pass.isNotBlank() -> {
-                        Credentials(server, user, pass)
-                    }
-                    else -> null
-                }
-                val syncedCount = syncData?.let { IptvDatabase(this@LoginActivity).importUserStateJson(it) } ?: 0
+                val res = QrTransferHelper.pullFromTvSync(app.okHttpClient, app.database, endpoint)
                 withContext(Dispatchers.Main) {
+                    val newCreds = res.credentials
                     if (newCreds != null) {
                         binding.etServer.setText(newCreds.serverUrl)
                         if (!newCreds.isM3u) {
                             binding.etUsername.setText(newCreds.username)
                             binding.etPassword.setText(newCreds.password)
                         }
-                        val extra = if (syncedCount > 0) " (+$syncedCount itens)" else ""
+                        val extra = if (res.syncedCount > 0) " (+${res.syncedCount} itens)" else ""
                         binding.tvStatus.text = "Conta recebida da TV Box$extra! Conectando..."
                         authenticate(newCreds)
                     } else {
@@ -216,6 +196,7 @@ class LoginActivity : AppCompatActivity() {
 
     private fun showQrPairingDialog() {
         stopPairingServer()
+        val app = application as StreamXApp
 
         val server = QrPairingServer { payload ->
             pairingDialog?.dismiss()
@@ -223,7 +204,7 @@ class LoginActivity : AppCompatActivity() {
 
             lifecycleScope.launch {
                 val syncedCount = payload.syncData?.let { data ->
-                    withContext(Dispatchers.IO) { IptvDatabase(this@LoginActivity).importUserStateJson(data) }
+                    withContext(Dispatchers.IO) { app.database.importUserStateJson(data) }
                 } ?: 0
 
                 val creds = payload.credentials
@@ -263,41 +244,14 @@ class LoginActivity : AppCompatActivity() {
             return
         }
 
-        val dp = resources.displayMetrics.density
-        val pad = (16 * dp).toInt()
-        val qrSize = (220 * dp).toInt()
-
-        val container = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            gravity = Gravity.CENTER_HORIZONTAL
-            setPadding(pad, pad, pad, pad)
-        }
-
-        val ivQr = ImageView(this).apply {
-            setImageBitmap(qrBitmap)
-            setBackgroundColor(Color.WHITE)
-            val qrPad = (8 * dp).toInt()
-            setPadding(qrPad, qrPad, qrPad, qrPad)
-            layoutParams = LinearLayout.LayoutParams(qrSize, qrSize)
-        }
-
-        val tvHelp = TextView(this).apply {
-            text = "1. Conecte o celular no mesmo Wi-Fi da TV\n" +
-                "2. No celular, abra Configurações → Enviar para TV (QR Code)\n" +
-                "3. Escolha enviar Xtream, Lista M3U ou Favoritos e aponte para este código\n\n" +
-                "Rede local: http://${server.localIp}:${server.port}"
-            setTextColor(Color.parseColor("#CBD5E1"))
-            textSize = 13f
-            gravity = Gravity.CENTER
-            setPadding(0, (14 * dp).toInt(), 0, 0)
-        }
-
-        container.addView(ivQr)
-        container.addView(tvHelp)
+        val helpText = "1. Conecte o celular no mesmo Wi-Fi da TV\n" +
+            "2. No celular, abra Configurações → Enviar para TV (QR Code)\n" +
+            "3. Escolha enviar Xtream, Lista M3U ou Favoritos e aponte para este código\n\n" +
+            "Rede local: http://${server.localIp}:${server.port}"
 
         pairingDialog = AlertDialog.Builder(this)
             .setTitle("Conectar pelo Celular (QR Code)")
-            .setView(container)
+            .setView(QrTransferHelper.buildQrDialogView(this, qrBitmap, helpText))
             .setNegativeButton("Cancelar") { _, _ -> stopPairingServer() }
             .setOnDismissListener { stopPairingServer() }
             .show()
@@ -316,7 +270,7 @@ class LoginActivity : AppCompatActivity() {
 
     private fun authenticate(creds: Credentials) {
         val app = application as StreamXApp
-        val repo = XtreamRepository(app.okHttpClient, IptvDatabase(this))
+        val repo = XtreamRepository(app.okHttpClient, app.database)
 
         binding.btnConnect.isEnabled = false
         binding.btnM3uLogin.isEnabled = false
@@ -342,7 +296,10 @@ class LoginActivity : AppCompatActivity() {
     }
 
     private fun openMain() {
-        startActivity(Intent(this, MainActivity::class.java))
+        val next = Intent(this, MainActivity::class.java).apply {
+            intent?.data?.let { data = it }
+        }
+        startActivity(next)
         finish()
     }
 }

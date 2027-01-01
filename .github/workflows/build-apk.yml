@@ -4,12 +4,22 @@ on:
   push:
     branches: [ "main", "master" ]
     tags: [ "v*" ]
+  pull_request:
+    branches: [ "main", "master" ]
   workflow_dispatch:
     inputs:
       version:
-        description: "Versão da Release (ex: 5.2.8). Deixe vazio para ler automaticamente do app/build.gradle.kts"
+        description: "Versão da Release (ex: 5.8.0). Deixe vazio para ler automaticamente do app/build.gradle.kts"
         required: false
         default: ""
+      rollout_percent:
+        description: "Percentual de liberação gradual OTA (1-100, padrão 100)"
+        required: false
+        default: "100"
+      min_required_version_code:
+        description: "versionCode mínimo obrigatório (0 = atualização opcional)"
+        required: false
+        default: "0"
 
 permissions:
   contents: write
@@ -28,12 +38,13 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
+      - name: Setup Gradle (with Build & Dependency Cache)
         uses: gradle/actions/setup-gradle@v5
         with:
           gradle-version: '8.7'
+          cache-disabled: false
 
-      - name: Resolve version
+      - name: Resolve version, rollout & release notes
         id: ver
         run: |
           GRADLE_VER=$(python3 -c 'import re; s=open("app/build.gradle.kts").read(); m=re.search(r"appVersionName.*?\?:\s*\"([^\"]+)\"", s); print(m.group(1) if m else "")')
@@ -46,42 +57,138 @@ jobs:
           elif [[ -n "$GRADLE_VER" ]]; then
             VER="$GRADLE_VER"
           else
-            VER="5.2.${{ github.run_number }}"
+            VER="5.8.${{ github.run_number }}"
           fi
 
           if [[ -n "$GRADLE_CODE" ]]; then
             CODE="$GRADLE_CODE"
           else
-            CODE="$((500 + ${{ github.run_number }}))"
+            CODE="$((580 + ${{ github.run_number }}))"
           fi
 
+          ROLLOUT="${{ github.event.inputs.rollout_percent }}"
+          ROLLOUT="${ROLLOUT:-100}"
+          MIN_REQ="${{ github.event.inputs.min_required_version_code }}"
+          MIN_REQ="${MIN_REQ:-0}"
+
           VER="${VER#v}"
-          echo "Resolved version=$VER versionCode=$CODE"
+          COMMIT_MSG=$(git log -1 --pretty=%s)
+          echo "Resolved version=$VER versionCode=$CODE rollout=$ROLLOUT% minReq=$MIN_REQ"
           echo "version=$VER" >> "$GITHUB_OUTPUT"
           echo "code=$CODE" >> "$GITHUB_OUTPUT"
           echo "tag=v$VER" >> "$GITHUB_OUTPUT"
+          echo "rollout=$ROLLOUT" >> "$GITHUB_OUTPUT"
+          echo "min_req=$MIN_REQ" >> "$GITHUB_OUTPUT"
+          echo "notes=Welington IPTV Player v${VER}: ${COMMIT_MSG}" >> "$GITHUB_OUTPUT"
 
-      - name: Build Signed Release APK
+      - name: Run Detekt Static Analysis
+        run: |
+          DETEKT_JAR="$RUNNER_TEMP/detekt-cli.jar"
+          curl -fsSL "https://github.com/detekt/detekt/releases/download/v1.23.7/detekt-cli-1.23.7-all.jar" -o "$DETEKT_JAR"
+          java -jar "$DETEKT_JAR" \
+            --input app/src/main/java \
+            --config config/detekt/detekt.yml \
+            --build-upon-default-config
+
+      - name: Run Unit Tests
+        run: gradle testDebugUnitTest --no-daemon
+
+      - name: Prepare Release Keystore (Optional Secrets)
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE_BASE64" ]; then
+            echo "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.keystore"
+            echo "KEYSTORE_PATH=$RUNNER_TEMP/release.keystore" >> "$GITHUB_ENV"
+            echo "Usando keystore dos GitHub Secrets."
+          else
+            echo "Secret KEYSTORE_BASE64 ausente: usando app/streamx.keystore (fallback)."
+          fi
+
+      - name: Build Signed Split-ABI & Universal Release APKs
+        env:
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          RELEASE_NOTES: ${{ steps.ver.outputs.notes }}
+          ROLLOUT_PERCENT: ${{ steps.ver.outputs.rollout }}
+          MIN_REQ_CODE: ${{ steps.ver.outputs.min_req }}
         run: |
           gradle assembleRelease --no-daemon \
             -PgithubRepo="${{ github.repository }}" \
             -PappVersionName="${{ steps.ver.outputs.version }}" \
             -PappVersionCode="${{ steps.ver.outputs.code }}"
-          cp app/build/outputs/apk/release/app-release.apk StreamX-Lite-TV.apk
-          printf '{"version":"%s","url":"https://github.com/%s/releases/download/%s/StreamX-Lite-TV.apk","notes":"Welington IPTV Player %s - Nova tela de series/episodios, gaveta lateral no player, filtro de qualidade na TV ao vivo e melhorias no Pular Abertura"}\n' "${{ steps.ver.outputs.version }}" "${{ github.repository }}" "${{ steps.ver.outputs.tag }}" "${{ steps.ver.outputs.tag }}" > version.json
 
-      - name: Upload APK Artifact
+          OUT_DIR="app/build/outputs/apk/release"
+          ls -lh "$OUT_DIR"
+
+          cp "$OUT_DIR/app-universal-release.apk" StreamX-Lite-TV.apk
+          cp "$OUT_DIR/app-arm64-v8a-release.apk" StreamX-Lite-TV-arm64-v8a.apk
+          cp "$OUT_DIR/app-armeabi-v7a-release.apk" StreamX-Lite-TV-armeabi-v7a.apk
+
+          SHA_UNI=$(sha256sum StreamX-Lite-TV.apk | awk '{print $1}')
+          SHA_64=$(sha256sum StreamX-Lite-TV-arm64-v8a.apk | awk '{print $1}')
+          SHA_32=$(sha256sum StreamX-Lite-TV-armeabi-v7a.apk | awk '{print $1}')
+          echo "Universal SHA-256:   $SHA_UNI"
+          echo "arm64-v8a SHA-256:   $SHA_64"
+          echo "armeabi-v7a SHA-256: $SHA_32"
+
+          python3 - \
+            "${{ steps.ver.outputs.version }}" \
+            "${{ steps.ver.outputs.code }}" \
+            "${{ github.repository }}" \
+            "${{ steps.ver.outputs.tag }}" \
+            "$SHA_UNI" "$SHA_64" "$SHA_32" <<'PY'
+          import json, os, sys
+          ver, code_s, repo, tag, sha_uni, sha_64, sha_32 = sys.argv[1:8]
+          notes = os.environ.get("RELEASE_NOTES", "")
+          rollout = max(0, min(100, int(os.environ.get("ROLLOUT_PERCENT", "100") or "100")))
+          min_req = max(0, int(os.environ.get("MIN_REQ_CODE", "0") or "0"))
+          base = f"https://github.com/{repo}/releases/download/{tag}"
+          payload = {
+              "version": ver,
+              "versionCode": int(code_s),
+              "minRequiredVersionCode": min_req,
+              "rolloutPercent": rollout,
+              "url": f"{base}/StreamX-Lite-TV.apk",
+              "sha256": sha_uni,
+              "abis": {
+                  "arm64-v8a": {
+                      "url": f"{base}/StreamX-Lite-TV-arm64-v8a.apk",
+                      "sha256": sha_64,
+                  },
+                  "armeabi-v7a": {
+                      "url": f"{base}/StreamX-Lite-TV-armeabi-v7a.apk",
+                      "sha256": sha_32,
+                  },
+              },
+              "notes": notes,
+          }
+          with open("version.json", "w", encoding="utf-8") as f:
+              json.dump(payload, f, ensure_ascii=False, indent=2)
+              f.write("\n")
+          PY
+          cat version.json
+
+      - name: Upload APK Artifacts
         uses: actions/upload-artifact@v6
         with:
           name: StreamX-Lite-TV-v${{ steps.ver.outputs.version }}
-          path: StreamX-Lite-TV.apk
+          path: |
+            StreamX-Lite-TV.apk
+            StreamX-Lite-TV-arm64-v8a.apk
+            StreamX-Lite-TV-armeabi-v7a.apk
+            version.json
 
       - name: Publish GitHub Release (for In-App Auto-Updater)
+        if: github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
           tag_name: ${{ steps.ver.outputs.tag }}
           name: Welington IPTV Player ${{ steps.ver.outputs.tag }}
-          body: "Welington IPTV Player ${{ steps.ver.outputs.tag }}: Nova tela de series/episodios, gaveta lateral no player, filtro de qualidade na TV ao vivo e melhorias no Pular Abertura."
+          body: ${{ steps.ver.outputs.notes }}
           files: |
             StreamX-Lite-TV.apk
+            StreamX-Lite-TV-arm64-v8a.apk
+            StreamX-Lite-TV-armeabi-v7a.apk
             version.json

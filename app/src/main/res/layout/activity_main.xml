@@ -346,6 +346,157 @@
         android:layout_weight="1"
         android:orientation="horizontal">
 
+        <!-- UNITV MODE: Left Vertical Icon Navigation Rail -->
+        <LinearLayout
+            android:id="@+id/uniTvRail"
+            android:layout_width="76dp"
+            android:layout_height="match_parent"
+            android:background="@color/header_bg"
+            android:gravity="center_horizontal"
+            android:orientation="vertical"
+            android:paddingHorizontal="6dp"
+            android:paddingVertical="10dp"
+            android:visibility="gone">
+
+            <TextView
+                android:id="@+id/railLive"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusDown="@+id/railVod"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="📺\nTV"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railVod"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railLive"
+                android:nextFocusDown="@+id/railSeries"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="🎬\nFilmes"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railSeries"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railVod"
+                android:nextFocusDown="@+id/railGuide"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="🎞\nSéries"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railGuide"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railSeries"
+                android:nextFocusDown="@+id/railFavs"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="📅\nGuia"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railFavs"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railGuide"
+                android:nextFocusDown="@+id/railContinue"
+                android:nextFocusRight="@+id/rvStreams"
+                android:text="★\nFavs"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railContinue"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railFavs"
+                android:nextFocusDown="@+id/railSearch"
+                android:nextFocusRight="@+id/rvStreams"
+                android:text="▶\nCont."
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <View
+                android:layout_width="match_parent"
+                android:layout_height="0dp"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/railSearch"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:layout_marginBottom="6dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railContinue"
+                android:nextFocusDown="@+id/railSettings"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="🔍\nBuscar"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/railSettings"
+                android:layout_width="match_parent"
+                android:layout_height="44dp"
+                android:background="@drawable/bg_nav_pill"
+                android:focusable="true"
+                android:gravity="center"
+                android:lineSpacingExtra="1dp"
+                android:nextFocusUp="@+id/railSearch"
+                android:nextFocusRight="@+id/rvCategories"
+                android:text="⚙\nConfig"
+                android:textColor="@color/text_primary"
+                android:textSize="10sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
         <!-- ZONE 1: Categories Sidebar -->
         <LinearLayout
             android:id="@+id/categoriesPanel"
@@ -575,6 +726,35 @@
                     android:textColor="@color/text_secondary"
                     android:textSize="11sp"
                     android:textStyle="bold" />
+            </LinearLayout>
+
+            <!-- Inline Horizontal "Continuar Assistindo" Shelf (Movies & Series Home) -->
+            <LinearLayout
+                android:id="@+id/continueWatchingShelf"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="6dp"
+                android:orientation="vertical"
+                android:visibility="gone">
+
+                <TextView
+                    android:id="@+id/tvContinueShelfTitle"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginBottom="4dp"
+                    android:paddingHorizontal="4dp"
+                    android:text="▶ Continuar Assistindo"
+                    android:textColor="@color/sky_cyan"
+                    android:textSize="11.5sp"
+                    android:textStyle="bold" />
+
+                <androidx.recyclerview.widget.RecyclerView
+                    android:id="@+id/rvContinueShelf"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:clipChildren="false"
+                    android:clipToPadding="false"
+                    android:paddingHorizontal="2dp" />
             </LinearLayout>
 
             <FrameLayout

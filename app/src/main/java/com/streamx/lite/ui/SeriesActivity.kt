@@ -51,7 +51,8 @@ class SeriesActivity : AppCompatActivity() {
             finish()
             return
         }
-        db = IptvDatabase(this)
+        val app = application as StreamXApp
+        db = app.database
         seriesId = intent.getStringExtra("series_id").orEmpty()
         seriesName = intent.getStringExtra("series_name").orEmpty()
         val seriesCover = intent.getStringExtra("series_cover").orEmpty()
@@ -60,7 +61,6 @@ class SeriesActivity : AppCompatActivity() {
         binding.tvSeriesTitle.text = seriesName
         binding.tvSeriesMeta.text = "Carregando episódios..."
 
-        val app = application as StreamXApp
         val artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
         val monogram = ArtworkFallbackResolver.createMonogramDrawable(seriesName, isPoster = true)
 
@@ -187,7 +187,7 @@ class SeriesActivity : AppCompatActivity() {
         val hasProgress = watchedIds.isNotEmpty() || (progressMap["${StreamType.SERIES}:${target.id}"] ?: 0) > 0
         val verb = if (hasProgress) "Continuar" else "Assistir"
         val epPct = progressMap["${StreamType.SERIES}:${target.id}"] ?: 0
-        binding.btnContinueSeries.text = "▶ $verb T${target.season} • E${String.format("%02d", target.episodeNum)}"
+        binding.btnContinueSeries.text = "▶ $verb T${target.season} • E${String.format(java.util.Locale.US, "%02d", target.episodeNum)}"
         binding.btnContinueSeries.visibility = View.VISIBLE
         if (epPct > 0) {
             binding.btnRestartSeries.visibility = View.VISIBLE
@@ -206,11 +206,13 @@ class SeriesActivity : AppCompatActivity() {
         }
     }
 
-    private fun launchEpisode(ep: EpisodeItem, seasonEpisodes: List<EpisodeItem>, idx: Int, startFromBeginning: Boolean = false) {
+    private fun launchEpisode(ep: EpisodeItem, @Suppress("UNUSED_PARAMETER") seasonEpisodes: List<EpisodeItem>, @Suppress("UNUSED_PARAMETER") idx: Int, startFromBeginning: Boolean = false) {
+        val playlist = if (allEpisodes.isNotEmpty()) allEpisodes else seasonEpisodes
+        val globalIdx = playlist.indexOfFirst { it.id == ep.id }.coerceAtLeast(0)
         val url = creds.buildEpisodeUrl(ep.id, ep.containerExtension)
-        val ids = ArrayList(seasonEpisodes.map { it.id })
-        val titles = ArrayList(seasonEpisodes.map { "$seriesName — T${it.season}E${it.episodeNum}" })
-        val exts = ArrayList(seasonEpisodes.map { it.containerExtension })
+        val ids = ArrayList(playlist.map { it.id })
+        val titles = ArrayList(playlist.map { "$seriesName — T${it.season}E${it.episodeNum}" })
+        val exts = ArrayList(playlist.map { it.containerExtension })
 
         val i = Intent(this@SeriesActivity, PlayerActivity::class.java).apply {
             putExtra("title", "$seriesName — T${ep.season}E${ep.episodeNum}")
@@ -221,7 +223,7 @@ class SeriesActivity : AppCompatActivity() {
             putStringArrayListExtra("ep_ids", ids)
             putStringArrayListExtra("ep_titles", titles)
             putStringArrayListExtra("ep_exts", exts)
-            putExtra("ep_index", idx)
+            putExtra("ep_index", globalIdx)
             putExtra("plot", ep.plot.ifBlank { binding.tvSeriesPlot.text?.toString().orEmpty() })
             putExtra("start_from_beginning", startFromBeginning)
         }

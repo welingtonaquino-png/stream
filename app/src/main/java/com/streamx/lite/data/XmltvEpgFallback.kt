@@ -137,7 +137,22 @@ object XmltvEpgFallback {
         return EpgNowNext(nowProg, nextProg)
     }
 
-    fun getFullDay(channelName: String): List<EpgProgram> {
+    fun refreshSync(context: Context, client: OkHttpClient): String {
+        appContext = context.applicationContext
+        httpClient = client
+        if (!PrefsManager(context).isExternalEpgEnabled()) return "Desativado"
+        if (!isLoading.compareAndSet(false, true)) return getStatusSummary()
+        return try {
+            loadAllSourcesSync(context.applicationContext, force = true)
+            getStatusSummary()
+        } catch (_: Throwable) {
+            getStatusSummary()
+        } finally {
+            isLoading.set(false)
+        }
+    }
+
+    fun getFullDay(channelName: String, includeArchive: Boolean = false): List<EpgProgram> {
         val ctx = appContext ?: return emptyList()
         if (!PrefsManager(ctx).isExternalEpgEnabled()) return emptyList()
         if (channelName.isBlank()) return emptyList()
@@ -150,7 +165,9 @@ object XmltvEpgFallback {
         val chId = resolveChannelId(channelName) ?: return emptyList()
         val list = programsByChannelId[chId] ?: return emptyList()
         val nowMs = System.currentTimeMillis()
-        return list.filter { it.endMs >= nowMs - 30 * 60_000L }.take(24)
+        val minEndMs = if (includeArchive) nowMs - WINDOW_PAST_MS else nowMs - 30 * 60_000L
+        val cap = if (includeArchive) 40 else 24
+        return list.filter { it.endMs >= minEndMs }.take(cap)
     }
 
     private fun loadAllSourcesSync(ctx: Context, force: Boolean) {
@@ -357,24 +374,64 @@ object XmltvEpgFallback {
     }
 
     /**
-     * Parses XMLTV timestamps like "20261227143000 -0300" or "20261227173000 +0000".
+     * Parses XMLTV timestamps like "20261227143000 -0300" or "20261227173000 +0000"
+     * using fast allocation-free digit math (no SimpleDateFormat/Regex/TimeZone per programme).
      */
-    private fun parseXmltvTime(raw: String): Long {
+    internal fun parseXmltvTime(raw: String): Long {
         val s = raw.trim()
         if (s.length < 14) return 0L
-        return try {
-            val core = s.substring(0, 14)
-            val tzPart = s.substring(14).trim()
-            val fmt = SimpleDateFormat("yyyyMMddHHmmss", Locale.US)
-            fmt.timeZone = if (tzPart.matches(Regex("[+-]\\d{4}"))) {
-                TimeZone.getTimeZone("GMT$tzPart")
-            } else {
-                TimeZone.getTimeZone("UTC")
-            }
-            fmt.parse(core)?.time ?: 0L
-        } catch (_: Throwable) {
-            0L
+        val year = parseDigits(s, 0, 4) ?: return 0L
+        val month = parseDigits(s, 4, 2) ?: return 0L
+        val day = parseDigits(s, 6, 2) ?: return 0L
+        val hour = parseDigits(s, 8, 2) ?: return 0L
+        val minute = parseDigits(s, 10, 2) ?: return 0L
+        val second = parseDigits(s, 12, 2) ?: return 0L
+        if (month !in 1..12 || day !in 1..31 || hour !in 0..23 || minute !in 0..59 || second !in 0..59) {
+            return 0L
         }
+
+        var offsetSec = 0L
+        var idx = 14
+        while (idx < s.length && s[idx] == ' ') idx++
+        if (idx + 5 <= s.length) {
+            val sign = when (s[idx]) {
+                '+' -> 1
+                '-' -> -1
+                else -> 0
+            }
+            if (sign != 0) {
+                val tzH = parseDigits(s, idx + 1, 2)
+                val tzM = parseDigits(s, idx + 3, 2)
+                if (tzH != null && tzM != null && tzH <= 23 && tzM <= 59) {
+                    offsetSec = sign * (tzH * 3600L + tzM * 60L)
+                }
+            }
+        }
+
+        val days = daysFromCivil(year, month, day)
+        val utcSec = days * 86_400L + hour * 3600L + minute * 60L + second - offsetSec
+        return utcSec * 1000L
+    }
+
+    private fun parseDigits(s: String, start: Int, count: Int): Int? {
+        var acc = 0
+        for (i in start until start + count) {
+            val d = s[i] - '0'
+            if (d !in 0..9) return null
+            acc = acc * 10 + d
+        }
+        return acc
+    }
+
+    // Howard Hinnant's civil-from-days inverse: days since 1970-01-01 (proleptic Gregorian calendar)
+    private fun daysFromCivil(y: Int, m: Int, d: Int): Long {
+        val yr = (if (m <= 2) y - 1 else y).toLong()
+        val era = (if (yr >= 0) yr else yr - 399) / 400
+        val yoe = yr - era * 400
+        val mp = m + (if (m > 2) -3 else 9)
+        val doy = (153 * mp + 2) / 5 + d - 1
+        val doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
+        return era * 146_097 + doe - 719_468
     }
 
     private fun resolveChannelId(rawChannelName: String): String? {

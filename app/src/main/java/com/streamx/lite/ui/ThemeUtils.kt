@@ -16,11 +16,13 @@ object ThemeUtils {
     const val THEME_AMOLED = 1
     const val THEME_CINEMA = 2
     const val THEME_CINEMA_DARK = 3
+    const val THEME_UNITV = 4
 
     fun themeName(mode: Int): String = when (mode) {
         THEME_AMOLED -> "AMOLED Preto Puro"
         THEME_CINEMA -> "Cinema Vermelho"
         THEME_CINEMA_DARK -> "Cinema Dark (Grafite)"
+        THEME_UNITV -> "UniTV Laranja"
         else -> "Azul Sky (Padrão)"
     }
 
@@ -50,6 +52,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#000000")
         THEME_CINEMA -> Color.parseColor("#0D070A")
         THEME_CINEMA_DARK -> Color.parseColor("#090B10")
+        THEME_UNITV -> Color.parseColor("#090B12")
         else -> Color.parseColor("#070C17")
     }
 
@@ -57,6 +60,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#050505")
         THEME_CINEMA -> Color.parseColor("#180C10")
         THEME_CINEMA_DARK -> Color.parseColor("#10131C")
+        THEME_UNITV -> Color.parseColor("#0F1320")
         else -> Color.parseColor("#0C1426")
     }
 
@@ -64,6 +68,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#070707")
         THEME_CINEMA -> Color.parseColor("#140A0E")
         THEME_CINEMA_DARK -> Color.parseColor("#0D1018")
+        THEME_UNITV -> Color.parseColor("#0C101B")
         else -> Color.parseColor("#0D1629")
     }
 
@@ -71,6 +76,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#121212")
         THEME_CINEMA -> Color.parseColor("#241118")
         THEME_CINEMA_DARK -> Color.parseColor("#171C28")
+        THEME_UNITV -> Color.parseColor("#171D2D")
         else -> Color.parseColor("#131F38")
     }
 
@@ -78,6 +84,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#E5E7EB") // Pure dark neutral silver-white (no blue!)
         THEME_CINEMA -> Color.parseColor("#EF4444")
         THEME_CINEMA_DARK -> Color.parseColor("#E50914")
+        THEME_UNITV -> Color.parseColor("#FF7A00")
         else -> Color.parseColor("#00A8FF")
     }
 
@@ -85,6 +92,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#2E2E2E") // Dark graphite selected fill
         THEME_CINEMA -> Color.parseColor("#B91C1C")
         THEME_CINEMA_DARK -> Color.parseColor("#B91C1C")
+        THEME_UNITV -> Color.parseColor("#C2410C")
         else -> Color.parseColor("#0088CC")
     }
 
@@ -92,6 +100,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#2A2A2A")
         THEME_CINEMA -> Color.parseColor("#47202E")
         THEME_CINEMA_DARK -> Color.parseColor("#262D3D")
+        THEME_UNITV -> Color.parseColor("#2C3448")
         else -> Color.parseColor("#1E2D4A")
     }
 
@@ -99,6 +108,7 @@ object ThemeUtils {
         THEME_AMOLED -> Color.parseColor("#E0000000")
         THEME_CINEMA -> Color.parseColor("#E012070B")
         THEME_CINEMA_DARK -> Color.parseColor("#CC090B10")
+        THEME_UNITV -> Color.parseColor("#E0090B12")
         else -> Color.parseColor("#DC091326")
     }
 

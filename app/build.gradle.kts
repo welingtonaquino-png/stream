@@ -4,8 +4,8 @@ plugins {
 }
 
 val githubRepoProp = (project.findProperty("githubRepo") as String?) ?: "welingtonaquino-png/stream"
-val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.6.8"
-val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 568
+val appVersionNameProp = (project.findProperty("appVersionName") as String?) ?: "5.9.0"
+val appVersionCodeProp = (project.findProperty("appVersionCode") as String?)?.toIntOrNull() ?: 590
 
 android {
     namespace = "com.streamx.lite"
@@ -20,18 +20,25 @@ android {
 
         buildConfigField("String", "GITHUB_REPO", "\"$githubRepoProp\"")
 
-        ndk {
-            abiFilters += listOf("armeabi-v7a", "arm64-v8a")
-        }
         resourceConfigurations += listOf("pt", "en")
+    }
+
+    splits {
+        abi {
+            isEnable = true
+            reset()
+            include("armeabi-v7a", "arm64-v8a")
+            isUniversalApk = true
+        }
     }
 
     signingConfigs {
         create("release") {
-            storeFile = file("streamx.keystore")
-            storePassword = "streamxlite2026"
-            keyAlias = "streamxlite"
-            keyPassword = "streamxlite2026"
+            val envKeystore = System.getenv("KEYSTORE_PATH")?.takeIf { it.isNotBlank() }
+            storeFile = if (envKeystore != null) file(envKeystore) else file("streamx.keystore")
+            storePassword = System.getenv("KEYSTORE_PASSWORD")?.takeIf { it.isNotBlank() } ?: "streamxlite2026"
+            keyAlias = System.getenv("KEY_ALIAS")?.takeIf { it.isNotBlank() } ?: "streamxlite"
+            keyPassword = System.getenv("KEY_PASSWORD")?.takeIf { it.isNotBlank() } ?: "streamxlite2026"
         }
     }
 
@@ -65,9 +72,14 @@ android {
         buildConfig = true
     }
 
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
+            excludes += setOf("**/x86/**", "**/x86_64/**")
         }
         resources {
             excludes += setOf(
@@ -87,6 +99,8 @@ dependencies {
     implementation("androidx.recyclerview:recyclerview:1.3.2")
     implementation("androidx.constraintlayout:constraintlayout:2.1.4")
     implementation("androidx.lifecycle:lifecycle-runtime-ktx:2.8.6")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6")
+    implementation("androidx.work:work-runtime-ktx:2.9.1")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.8.1")
 
     // LibVLC Native Engine (Live TV, Movies, Series, Mini-Player — all codecs built-in)
@@ -104,4 +118,7 @@ dependencies {
         isTransitive = false
     }
     implementation("com.google.zxing:core:3.3.3")
+
+    // JVM Unit Tests
+    testImplementation("junit:junit:4.13.2")
 }

@@ -13,17 +13,22 @@ import coil.ImageLoader
 import coil.ImageLoaderFactory
 import coil.disk.DiskCache
 import coil.memory.MemoryCache
+import com.streamx.lite.data.IptvDatabase
 import com.streamx.lite.data.PrefsManager
 import com.streamx.lite.model.Credentials
 import com.streamx.lite.model.EpgProgram
 import com.streamx.lite.model.StreamItem
 import com.streamx.lite.model.StreamType
 import com.streamx.lite.ui.PlayerActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import okhttp3.OkHttpClient
 import org.videolan.libvlc.LibVLC
 import org.videolan.libvlc.MediaPlayer as VlcMediaPlayer
 import java.io.File
 import java.lang.ref.WeakReference
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import android.annotation.SuppressLint
 import java.security.SecureRandom
@@ -41,6 +46,28 @@ class StreamXApp : Application(), ImageLoaderFactory {
     }
 
     private var processStartMs: Long = 0L
+    private val databasePool = ConcurrentHashMap<String, IptvDatabase>()
+
+    val database: IptvDatabase
+        get() = databaseForProfile(PrefsManager(applicationContext).getActiveProfileId())
+
+    fun databaseForProfile(profileId: String): IptvDatabase {
+        val cleanId = profileId.ifBlank { PrefsManager.DEFAULT_PROFILE_ID }
+        return databasePool.getOrPut(cleanId) {
+            IptvDatabase(applicationContext, cleanId)
+        }
+    }
+
+    fun deleteProfileDatabase(profileId: String) {
+        if (profileId.isBlank() || profileId == PrefsManager.DEFAULT_PROFILE_ID) return
+        try {
+            databasePool.remove(profileId)?.close()
+            applicationContext.deleteDatabase(IptvDatabase.dbNameForProfile(profileId))
+        } catch (_: Throwable) {
+        }
+    }
+
+    val ioScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     lateinit var okHttpClient: OkHttpClient
         private set
@@ -89,11 +116,14 @@ class StreamXApp : Application(), ImageLoaderFactory {
         pendingLiveHandoff = null
     }
 
-    // Sleep Timer
+    // Sleep Timer & Reminders
     private val mainHandler = Handler(Looper.getMainLooper())
     private var sleepRunnable: Runnable? = null
     private var sleepEndMs: Long = 0L
     private var currentActivityRef: WeakReference<Activity>? = null
+    private val scheduledReminders = ConcurrentHashMap<String, Runnable>()
+
+    fun getResumedActivity(): Activity? = currentActivityRef?.get()
 
     override fun onCreate() {
         super.onCreate()
@@ -102,6 +132,7 @@ class StreamXApp : Application(), ImageLoaderFactory {
         Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
             try {
                 val now = System.currentTimeMillis()
+                com.streamx.lite.data.CrashLogManager.recordCrash(applicationContext, thread.name, throwable, now)
                 val fastCrash = (now - processStartMs) < 15_000L
                 val summary = buildString {
                     append(throwable.javaClass.simpleName)
@@ -140,27 +171,55 @@ class StreamXApp : Application(), ImageLoaderFactory {
 
         imageOkHttpClient = buildImageOkHttpClient(okHttpClient)
         try { com.streamx.lite.data.XmltvEpgFallback.init(this, imageOkHttpClient) } catch (_: Throwable) {}
+        try { com.streamx.lite.epg.EpgReminderManager.restoreAll(this) } catch (_: Throwable) {}
+        try { com.streamx.lite.work.EpgSyncWorker.syncSchedule(this) } catch (_: Throwable) {}
 
         Thread {
             try {
                 val oldApk = File(cacheDir, "StreamX-Lite-update.apk")
                 if (oldApk.exists()) oldApk.delete()
+                cleanupStaleSubtitles()
             } catch (_: Exception) {
             }
         }.start()
     }
 
+    fun clearSubtitleCache() {
+        try {
+            File(cacheDir, "online_subs").listFiles()?.forEach { it.delete() }
+            cacheDir.listFiles { f -> f.name.startsWith("ext_sub_") && f.name.endsWith(".srt") }
+                ?.forEach { it.delete() }
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun cleanupStaleSubtitles() {
+        val now = System.currentTimeMillis()
+        val sevenDaysMs = 7L * 24L * 3600_000L
+        val oneDayMs = 24L * 3600_000L
+        File(cacheDir, "online_subs").listFiles()?.forEach { f ->
+            if (now - f.lastModified() > sevenDaysMs) f.delete()
+        }
+        cacheDir.listFiles { f -> f.name.startsWith("ext_sub_") && f.name.endsWith(".srt") }
+            ?.forEach { f ->
+                if (now - f.lastModified() > oneDayMs) f.delete()
+            }
+    }
+
     fun getCacheMs(isLive: Boolean): Int {
         return when (PrefsManager(this).getBufferProfile()) {
+            0 -> if (isLive) 1500 else 2500
             1 -> if (isLive) 2500 else 4000
             2 -> if (isLive) 5000 else 7000
-            else -> if (isLive) 1500 else 2500
+            else -> if (isLive) 10000 else 15000
         }
     }
 
     fun createLibVlc(context: Context, isLive: Boolean): LibVLC {
         val prefs = PrefsManager(context)
+        val bufProfile = prefs.getBufferProfile()
         val cacheMs = getCacheMs(isLive)
+        val prefetchKb = if (bufProfile >= 2) 16384 else 8192
         val subSize = when (prefs.getSubtitleSize()) {
             0 -> "20"
             2 -> "12"
@@ -168,17 +227,27 @@ class StreamXApp : Application(), ImageLoaderFactory {
         }
         val subColor = if (prefs.getSubtitleColor() == 1) "16776960" else "16777215"
         val vodAudioMode = prefs.getVodAudioOutputMode()
+        val levelerMode = prefs.getAudioLevelerMode()
+        val audioLangFlag = com.streamx.lite.player.TrackLanguageMatcher.vlcAudioLangOption(prefs.getPreferredAudioLang())
+        val subLangFlag = com.streamx.lite.player.TrackLanguageMatcher.vlcSubLangOption(prefs.getPreferredSubtitleLang())
         val options = arrayListOf(
             "--network-caching=$cacheMs",
             "--live-caching=$cacheMs",
+            "--file-caching=$cacheMs",
             "--http-reconnect",
-            "--audio-language=por,pt,pt-BR,pob",
+            "--http-continuous",
+            "--prefetch-buffer-size=$prefetchKb",
+            "--prefetch-read-size=65536",
+            "--audio-language=$audioLangFlag",
             "--freetype-rel-fontsize=$subSize",
             "--freetype-color=$subColor",
             "--freetype-outline-thickness=4",
             "--drop-late-frames",
             "--skip-frames"
         )
+        if (subLangFlag.isNotBlank()) {
+            options.add("--sub-language=$subLangFlag")
+        }
         if (isLive) {
             options.add("--aout=android_audiotrack,opensles")
             options.add("--no-spdif")
@@ -216,30 +285,53 @@ class StreamXApp : Application(), ImageLoaderFactory {
                 }
             }
         }
-        if (isLive) when (prefs.getAudioLevelerMode()) {
-            2 -> {
-                options.add("--audio-filter=compressor:normvol")
-                options.add("--compressor-rms-peak=0.2")
-                options.add("--compressor-attack=25.0")
-                options.add("--compressor-release=250.0")
-                options.add("--compressor-threshold=-20.0")
-                options.add("--compressor-ratio=10.0")
-                options.add("--compressor-knee=2.5")
-                options.add("--compressor-makeup-gain=4.0")
-                options.add("--norm-buff-size=20")
-                options.add("--norm-max-level=1.6")
-                options.add("--audio-replay-gain-peak-protection")
-            }
-            1 -> {
-                options.add("--audio-filter=normvol")
-                options.add("--norm-buff-size=20")
-                options.add("--norm-max-level=1.8")
-                options.add("--audio-replay-gain-peak-protection")
+        val canUsePcmFilters = isLive || vodAudioMode != 3
+        if (canUsePcmFilters) {
+            when (levelerMode) {
+                3 -> {
+                    // Night Mode (Voice): heavy dynamic range compression + soft ceiling for quiet dialogue / loud action
+                    options.add("--audio-filter=compressor:normvol")
+                    options.add("--compressor-rms-peak=0.25")
+                    options.add("--compressor-attack=15.0")
+                    options.add("--compressor-release=300.0")
+                    options.add("--compressor-threshold=-24.0")
+                    options.add("--compressor-ratio=12.0")
+                    options.add("--compressor-knee=3.0")
+                    options.add("--compressor-makeup-gain=6.0")
+                    options.add("--norm-buff-size=20")
+                    options.add("--norm-max-level=1.4")
+                    options.add("--audio-replay-gain-peak-protection")
+                }
+                2 -> if (isLive) {
+                    options.add("--audio-filter=compressor:normvol")
+                    options.add("--compressor-rms-peak=0.2")
+                    options.add("--compressor-attack=25.0")
+                    options.add("--compressor-release=250.0")
+                    options.add("--compressor-threshold=-20.0")
+                    options.add("--compressor-ratio=10.0")
+                    options.add("--compressor-knee=2.5")
+                    options.add("--compressor-makeup-gain=4.0")
+                    options.add("--norm-buff-size=20")
+                    options.add("--norm-max-level=1.6")
+                    options.add("--audio-replay-gain-peak-protection")
+                }
+                1 -> if (isLive) {
+                    options.add("--audio-filter=normvol")
+                    options.add("--norm-buff-size=20")
+                    options.add("--norm-max-level=1.8")
+                    options.add("--audio-replay-gain-peak-protection")
+                }
             }
         }
         if (isLive) {
-            options.add("--clock-jitter=0")
-            options.add("--clock-synchro=0")
+            when (bufProfile) {
+                3 -> options.add("--clock-jitter=3000")
+                2 -> options.add("--clock-jitter=1500")
+                else -> {
+                    options.add("--clock-jitter=0")
+                    options.add("--clock-synchro=0")
+                }
+            }
         }
         return LibVLC(context, options)
     }
@@ -270,36 +362,30 @@ class StreamXApp : Application(), ImageLoaderFactory {
         return ((rem + 59_999L) / 60_000L).toInt()
     }
 
-    fun scheduleProgramReminder(channel: StreamItem, program: EpgProgram, creds: Credentials): Boolean {
-        val delayMs = program.startMs - System.currentTimeMillis()
-        if (delayMs <= 0L) return false
-        mainHandler.postDelayed({
-            val act = currentActivityRef?.get()
-            if (act != null && !act.isFinishing && !act.isDestroyed) {
-                try {
-                    AlertDialog.Builder(act)
-                        .setTitle("🔔 Vai começar agora")
-                        .setMessage("${program.title}\nCanal: ${channel.name} (${program.startLabel})")
-                        .setPositiveButton("Ir para o canal") { _, _ ->
-                            val preferHls = PrefsManager(this).isPreferHlsLive()
-                            val i = Intent(act, PlayerActivity::class.java).apply {
-                                putExtra("title", channel.name)
-                                putExtra("url", creds.buildStreamUrl(channel, preferHls = preferHls))
-                                putExtra("fallback_url", creds.buildStreamUrl(channel, preferHls = !preferHls))
-                                putExtra("stream_id", channel.streamId)
-                                putExtra("stream_type", StreamType.LIVE)
-                                putExtra("category_id", channel.categoryId)
-                                putExtra("category_name", "Lembrete")
-                            }
-                            act.startActivity(i)
-                        }
-                        .setNegativeButton("Agora não", null)
-                        .show()
-                } catch (_: Exception) {
-                }
+    fun armInProcessReminder(reminder: com.streamx.lite.model.EpgReminder) {
+        val delayMs = reminder.startMs - System.currentTimeMillis()
+        if (delayMs <= 0L) return
+        scheduledReminders.remove(reminder.id)?.let { mainHandler.removeCallbacks(it) }
+        val r = Runnable {
+            if (scheduledReminders.remove(reminder.id) != null) {
+                com.streamx.lite.epg.EpgReminderManager.deliverTriggeredReminder(this, reminder)
             }
-        }, delayMs)
-        return true
+        }
+        scheduledReminders[reminder.id] = r
+        mainHandler.postDelayed(r, delayMs)
+    }
+
+    fun cancelInProcessReminder(reminderId: String) {
+        scheduledReminders.remove(reminderId)?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    fun scheduleProgramReminder(
+        channel: StreamItem,
+        program: EpgProgram,
+        @Suppress("UNUSED_PARAMETER") creds: Credentials,
+        autoSwitch: Boolean = false
+    ): Boolean {
+        return com.streamx.lite.epg.EpgReminderManager.schedule(this, channel, program, autoSwitch)
     }
 
     @SuppressLint("TrustAllX509TrustManager", "CustomX509TrustManager")

@@ -36,6 +36,7 @@ class MovieDetailActivity : AppCompatActivity() {
     private var vodExt: String = "mp4"
     private var categoryId: String = ""
     private var isFav: Boolean = false
+    private var hideBlocked: Boolean = false
     private var savedPosMs: Long = 0L
     private var currentPlot: String = ""
 
@@ -45,6 +46,7 @@ class MovieDetailActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        DeviceUtils.applyOrientationForDevice(this)
         binding = ActivityMovieDetailBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
@@ -61,7 +63,7 @@ class MovieDetailActivity : AppCompatActivity() {
 
         val app = application as StreamXApp
         prefs = PrefsManager(this)
-        db = IptvDatabase(this)
+        db = app.database
         repo = XtreamRepository(app.okHttpClient, db)
         artworkResolver = ArtworkFallbackResolver(app.imageOkHttpClient, db)
 
@@ -71,6 +73,7 @@ class MovieDetailActivity : AppCompatActivity() {
         vodExt = intent.getStringExtra(EXTRA_VOD_EXT).orEmpty().ifBlank { "mp4" }
         categoryId = intent.getStringExtra(EXTRA_CATEGORY_ID).orEmpty()
         isFav = intent.getBooleanExtra(EXTRA_IS_FAV, false)
+        hideBlocked = intent.getBooleanExtra(EXTRA_HIDE_BLOCKED, prefs.hasParentalPin())
 
         binding.tvMovieTitle.text = vodTitle
         updateFavButton()
@@ -176,7 +179,7 @@ class MovieDetailActivity : AppCompatActivity() {
             // Related movies from same category
             if (categoryId.isNotBlank() && categoryId != "ALL") {
                 val related = withContext(Dispatchers.IO) {
-                    db.getStreamsPaged(StreamType.VOD, categoryId, "", false, false, 18, 0)
+                    db.getStreamsPaged(StreamType.VOD, categoryId, "", false, hideBlocked, 18, 0)
                         .filter { it.streamId != vodId }
                 }
                 val progressMap = withContext(Dispatchers.IO) { db.getWatchProgressMap() }
@@ -193,9 +196,11 @@ class MovieDetailActivity : AppCompatActivity() {
                                 putExtra(EXTRA_VOD_EXT, picked.containerExtension)
                                 putExtra(EXTRA_CATEGORY_ID, picked.categoryId)
                                 putExtra(EXTRA_IS_FAV, picked.isFavorite)
+                                putExtra(EXTRA_HIDE_BLOCKED, hideBlocked)
                             }
                             startActivity(i)
                             MotionUtils.applyOpenTransition(this@MovieDetailActivity)
+                            finish()
                         },
                         onToggleFavorite = { item, pos ->
                             lifecycleScope.launch {
@@ -236,5 +241,6 @@ class MovieDetailActivity : AppCompatActivity() {
         const val EXTRA_VOD_EXT = "vod_ext"
         const val EXTRA_CATEGORY_ID = "category_id"
         const val EXTRA_IS_FAV = "is_fav"
+        const val EXTRA_HIDE_BLOCKED = "hide_blocked"
     }
 }
