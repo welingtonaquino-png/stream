@@ -713,25 +713,85 @@ class MainActivity : AppCompatActivity() {
     private fun applyModeLayout() {
         val gridMode = vm.isPosterGridMode()
         val compactMobile = DeviceUtils.isCompactMobile(this)
-        val hideCats = vm.favoritesMode || vm.continueMode || vm.guideMode
+        val uniTvMode = prefs.getUiLayoutMode() == 1 && !compactMobile
+        val uniTvLiveSplit = uniTvMode && !gridMode && !vm.guideMode
+        val hideCats = vm.favoritesMode || vm.continueMode || vm.guideMode || uniTvLiveSplit
 
         binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
         binding.btnMobileCategory.visibility = if (!vm.favoritesMode && !vm.continueMode && compactMobile) View.VISIBLE else View.GONE
         binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
         binding.timelineHeaderRow.visibility = if (vm.guideMode && !compactMobile) View.VISIBLE else View.GONE
+        binding.uniTvChannelListHeader.visibility = if (uniTvLiveSplit) View.VISIBLE else View.GONE
+        binding.tvActiveCategoryHeader.visibility = if (uniTvLiveSplit) View.GONE else View.VISIBLE
         binding.tvFooterHints.visibility = if (compactMobile || liveController.isInstantFullscreen) View.GONE else View.VISIBLE
         binding.tvPosterFocusBar.visibility = if (gridMode && !compactMobile) View.VISIBLE else View.GONE
         binding.tvFooterHints.text = when {
             vm.guideMode -> "OK: Assistir / Tela Cheia   •   ▲▼: Canais   •   Segurar OK: Lembrete / Replay ↺   •   ⚙ Config"
             gridMode -> "OK: Detalhes / Assistir   •   ▲▼◀▶: Navegar   •   ★: Favoritar   •   ⚙ Config"
+            uniTvLiveSplit -> "OK 1x: Prévia Grande   •   OK 2x: Tela Cheia   •   ▲▼: Canais   •   ◀▶ Topo: Categorias   •   ⚙ Config"
             else -> "OK: Prévia / Tela Cheia   •   ▲▼: Canais   •   ◀: Categorias   •   Segurar OK: Fixar Categoria"
         }
 
-        val uniTvMode = prefs.getUiLayoutMode() == 1 && !compactMobile
-        binding.uniTvRail.visibility = if (uniTvMode) View.VISIBLE else View.GONE
-        binding.rvCategories.nextFocusLeftId = if (uniTvMode) R.id.railLive else View.NO_ID
+        // Authentic UniTV uses top horizontal tabs (not a left vertical rail)
+        binding.uniTvRail.visibility = View.GONE
+        binding.rvCategories.nextFocusLeftId = View.NO_ID
         binding.mobileBottomNav.visibility = if (compactMobile) View.VISIBLE else View.GONE
-        val topTabVis = if (compactMobile || uniTvMode) View.GONE else View.VISIBLE
+        val topTabVis = if (compactMobile) View.GONE else View.VISIBLE
+
+        if (!liveController.isInstantFullscreen) {
+            val dp = resources.displayMetrics.density
+            val streamsLp = binding.streamsContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
+            val previewLp = binding.previewPanel.layoutParams as? android.widget.LinearLayout.LayoutParams
+            val miniLp = binding.miniPlayerContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
+            val infoLp = binding.previewInfoContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
+            if (uniTvLiveSplit) {
+                streamsLp?.let {
+                    it.width = (340 * dp).toInt()
+                    it.weight = 0f
+                    binding.streamsContainer.layoutParams = it
+                }
+                previewLp?.let {
+                    it.width = 0
+                    it.weight = 1f
+                    binding.previewPanel.layoutParams = it
+                }
+                binding.previewPanel.setPadding((12 * dp).toInt(), (8 * dp).toInt(), (14 * dp).toInt(), (8 * dp).toInt())
+                miniLp?.let {
+                    it.height = 0
+                    it.weight = 1f
+                    binding.miniPlayerContainer.layoutParams = it
+                }
+                infoLp?.let {
+                    it.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                    it.weight = 0f
+                    binding.previewInfoContainer.layoutParams = it
+                }
+                binding.tvPreviewDesc.visibility = View.GONE
+            } else {
+                streamsLp?.let {
+                    it.width = 0
+                    it.weight = 1f
+                    binding.streamsContainer.layoutParams = it
+                }
+                previewLp?.let {
+                    it.width = (324 * dp).toInt()
+                    it.weight = 0f
+                    binding.previewPanel.layoutParams = it
+                }
+                binding.previewPanel.setPadding((10 * dp).toInt(), (10 * dp).toInt(), (16 * dp).toInt(), (10 * dp).toInt())
+                miniLp?.let {
+                    it.height = (174 * dp).toInt()
+                    it.weight = 0f
+                    binding.miniPlayerContainer.layoutParams = it
+                }
+                infoLp?.let {
+                    it.height = 0
+                    it.weight = 1f
+                    binding.previewInfoContainer.layoutParams = it
+                }
+                binding.tvPreviewDesc.visibility = View.VISIBLE
+            }
+        }
         binding.tabLive.visibility = topTabVis
         binding.tabGuide.visibility = topTabVis
         binding.tabVod.visibility = topTabVis
@@ -822,6 +882,7 @@ class MainActivity : AppCompatActivity() {
         ThemeUtils.tintProgressBar(this, binding.progressFsEpg)
 
         binding.uniTvRail.setBackgroundColor(header)
+        binding.uniTvChannelListHeader.background = ThemeUtils.makeUniTvListHeaderDrawable(this)
         val tabs = listOf(
             binding.tabLive, binding.tabGuide, binding.tabVod,
             binding.tabSeries, binding.tabFavorites, binding.tabContinue
@@ -1101,6 +1162,11 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        binding.tvUniTvListTitle.setOnClickListener {
+            binding.btnMobileCategory.performClick()
+        }
+        binding.btnUniTvCatPrev.setOnClickListener { cycleUniTvCategory(-1) }
+        binding.btnUniTvCatNext.setOnClickListener { cycleUniTvCategory(+1) }
         binding.btnMobileCategory.setOnClickListener {
             if (vm.currentCategories.isEmpty()) return@setOnClickListener
             val names = vm.currentCategories.map { c ->
@@ -1386,6 +1452,19 @@ class MainActivity : AppCompatActivity() {
         } else {
             "$tabLabel  ›  $cleanCat$countSuffix"
         }
+        binding.tvUniTvListTitle.text = if (vm.favoritesMode || vm.continueMode) {
+            tabLabel
+        } else {
+            "Lista de Canais • $cleanCat"
+        }
+    }
+
+    private fun cycleUniTvCategory(delta: Int) {
+        val cats = vm.currentCategories
+        if (cats.size <= 1) return
+        val curIdx = cats.indexOfFirst { it.id == vm.selectedCategoryId }.coerceAtLeast(0)
+        val nextIdx = (curIdx + delta + cats.size) % cats.size
+        selectCategory(cats[nextIdx])
     }
 
     private fun refreshMobileCategoryChips() {

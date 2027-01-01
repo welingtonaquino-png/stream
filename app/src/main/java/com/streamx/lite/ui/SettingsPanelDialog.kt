@@ -330,13 +330,13 @@ class SettingsPanelDialog(
             SettingRow(
                 icon = "📺",
                 title = "Estilo de Interface",
-                desc = "Alterne entre o visual Clássico (barra superior) e o modo UniTV (menu lateral com ícones).",
-                value = if (layoutMode == 1) "UniTV (Menu Lateral)" else "Clássico (SKY)",
+                desc = "Alterne entre o visual Clássico (3 colunas SKY) e o modo UniTV (lista vermelha à esquerda + vídeo grande à direita).",
+                value = if (layoutMode == 1) "UniTV (Oficial)" else "Clássico (SKY)",
                 highlightValue = true
             ) {
                 val nextLayout = if (layoutMode == 1) 0 else 1
                 prefs.setUiLayoutMode(nextLayout)
-                if (nextLayout == 1 && prefs.getAppTheme() == ThemeUtils.THEME_SKY) {
+                if (nextLayout == 1) {
                     prefs.setAppTheme(ThemeUtils.THEME_UNITV)
                 }
                 applyThemeColors()
@@ -346,7 +346,7 @@ class SettingsPanelDialog(
             SettingRow(
                 icon = "🎨",
                 title = "Tema Visual",
-                desc = "Troque entre Azul Sky, AMOLED, Cinema Vermelho, Cinema Dark ou UniTV Laranja.",
+                desc = "Troque entre Azul Sky, AMOLED, Cinema Vermelho, Cinema Dark ou UniTV Oficial.",
                 value = ThemeUtils.themeName(themeMode),
                 highlightValue = true
             ) {

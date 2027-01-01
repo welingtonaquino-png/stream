@@ -100,6 +100,8 @@ class LivePreviewController(
     private var fsOsdHideJob: Job? = null
     private var fsZapJob: Job? = null
     private var focusUpdateJob: Job? = null
+    private var surfaceResyncJob: Job? = null
+    private var surfaceLayoutListener: View.OnLayoutChangeListener? = null
 
     private fun dpToPx(dp: Int): Int = (dp * activity.resources.displayMetrics.density).toInt()
 
@@ -242,6 +244,11 @@ class LivePreviewController(
                     previewReconnectAttempts = 0
                     binding.tvMiniHint.visibility = View.GONE
                     applyMiniPreferredAudio()
+                    val vw = binding.miniPlayerView.width
+                    val vh = binding.miniPlayerView.height
+                    if (vw > 0 && vh > 0) {
+                        applyMiniSurfaceSize(vw, vh, reattach = false)
+                    }
                 }
                 VlcMediaPlayer.Event.ESAdded -> activity.runOnUiThread {
                     if (miniPlayer !== mp) return@runOnUiThread
@@ -284,6 +291,7 @@ class LivePreviewController(
     }
 
     fun releaseMiniPlayer() {
+        clearSurfaceResync()
         previewReconnectJob?.cancel()
         previewReconnectJob = null
         miniPlayer?.let { mp ->
@@ -305,12 +313,96 @@ class LivePreviewController(
     }
 
     fun cancelAllJobs() {
+        clearSurfaceResync()
         focusUpdateJob?.cancel()
         sideGuideLoadJob?.cancel()
         fsOsdHideJob?.cancel()
         fsZapJob?.cancel()
         previewReconnectJob?.cancel()
         miniSideGuideAdapter?.cancelPendingLoads()
+    }
+
+    private fun clearSurfaceResync() {
+        surfaceResyncJob?.cancel()
+        surfaceResyncJob = null
+        surfaceLayoutListener?.let { listener ->
+            binding.miniPlayerView.removeOnLayoutChangeListener(listener)
+        }
+        surfaceLayoutListener = null
+    }
+
+    private fun applyMiniSurfaceSize(w: Int, h: Int, reattach: Boolean) {
+        val mp = miniPlayer ?: return
+        if (w <= 0 || h <= 0) return
+        try {
+            if (reattach) {
+                mp.detachViews()
+                mp.attachViews(binding.miniPlayerView, null, false, false)
+            }
+            mp.vlcVout.setWindowSize(w, h)
+            mp.aspectRatio = null
+            mp.scale = 0f
+            mp.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
+            mp.updateVideoSurfaces()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun scheduleMiniSurfaceResync(expectFullscreen: Boolean) {
+        clearSurfaceResync()
+        var didReattach = false
+
+        fun matchesExpectedSize(w: Int, h: Int): Boolean {
+            if (w <= 0 || h <= 0) return false
+            val screenW = activity.resources.displayMetrics.widthPixels
+            return if (expectFullscreen) {
+                w >= (screenW * 0.92f).toInt()
+            } else {
+                w < (screenW * 0.92f).toInt()
+            }
+        }
+
+        val listener = View.OnLayoutChangeListener { v, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom ->
+            val w = right - left
+            val h = bottom - top
+            val changed = w != (oldRight - oldLeft) || h != (oldBottom - oldTop)
+            if (changed && isInstantFullscreen == expectFullscreen && matchesExpectedSize(w, h)) {
+                val shouldReattach = !didReattach
+                didReattach = true
+                v.post {
+                    if (isInstantFullscreen == expectFullscreen) {
+                        applyMiniSurfaceSize(v.width, v.height, reattach = shouldReattach)
+                    }
+                }
+            }
+        }
+        surfaceLayoutListener = listener
+        binding.miniPlayerView.addOnLayoutChangeListener(listener)
+
+        binding.previewPanel.requestLayout()
+        binding.miniPlayerContainer.requestLayout()
+        binding.miniPlayerView.requestLayout()
+
+        surfaceResyncJob = activity.lifecycleScope.launch {
+            delay(140L)
+            if (isInstantFullscreen != expectFullscreen) return@launch
+            val w1 = binding.miniPlayerView.width
+            val h1 = binding.miniPlayerView.height
+            if (w1 > 0 && h1 > 0) {
+                val shouldReattach = !didReattach
+                didReattach = true
+                applyMiniSurfaceSize(w1, h1, reattach = shouldReattach)
+            }
+            delay(280L)
+            if (isInstantFullscreen != expectFullscreen) return@launch
+            val w2 = binding.miniPlayerView.width
+            val h2 = binding.miniPlayerView.height
+            if (w2 > 0 && h2 > 0) {
+                applyMiniSurfaceSize(w2, h2, reattach = false)
+            }
+            surfaceLayoutListener?.let { binding.miniPlayerView.removeOnLayoutChangeListener(it) }
+            surfaceLayoutListener = null
+        }
     }
 
     fun onMiniContainerClicked() {
@@ -485,6 +577,7 @@ class LivePreviewController(
 
         binding.topHeaderBar.visibility = View.GONE
         binding.searchSuggestionsScroll.visibility = View.GONE
+        binding.uniTvRail.visibility = View.GONE
         binding.categoriesPanel.visibility = View.GONE
         binding.streamsContainer.visibility = View.GONE
         binding.previewInfoContainer.visibility = View.GONE
@@ -494,13 +587,17 @@ class LivePreviewController(
 
         binding.previewPanel.layoutParams = binding.previewPanel.layoutParams.apply {
             width = ViewGroup.LayoutParams.MATCH_PARENT
+            if (this is LinearLayout.LayoutParams) weight = 0f
         }
         binding.previewPanel.setPadding(0, 0, 0, 0)
         binding.previewPanel.setBackgroundColor(Color.BLACK)
 
         binding.miniPlayerContainer.layoutParams = binding.miniPlayerContainer.layoutParams.apply {
             height = ViewGroup.LayoutParams.MATCH_PARENT
+            if (this is LinearLayout.LayoutParams) weight = 0f
         }
+        binding.miniPlayerContainer.setBackgroundColor(Color.BLACK)
+        binding.miniPlayerContainer.clipToOutline = false
         binding.miniPlayerContainer.keepScreenOn = true
 
         @Suppress("DEPRECATION")
@@ -525,13 +622,7 @@ class LivePreviewController(
             }
         }
         showFsOsdTemporarily()
-        binding.miniPlayerView.post {
-            try {
-                miniPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                miniPlayer?.updateVideoSurfaces()
-            } catch (_: Throwable) {
-            }
-        }
+        scheduleMiniSurfaceResync(expectFullscreen = true)
     }
 
     fun exitInstantLiveFullscreen(keepPlaying: Boolean = true) {
@@ -549,28 +640,17 @@ class LivePreviewController(
         binding.streamsContainer.visibility = View.VISIBLE
         binding.previewInfoContainer.visibility = View.VISIBLE
 
-        val pad = dpToPx(10)
-        binding.previewPanel.layoutParams = binding.previewPanel.layoutParams.apply {
-            width = dpToPx(320)
-        }
-        binding.previewPanel.setPadding(pad, pad, pad, pad)
         binding.previewPanel.setBackgroundColor(ThemeUtils.headerColor(activity))
-
-        binding.miniPlayerContainer.layoutParams = binding.miniPlayerContainer.layoutParams.apply {
-            height = dpToPx(170)
-        }
+        binding.miniPlayerContainer.setBackgroundResource(R.drawable.bg_mini_player_frame)
+        binding.miniPlayerContainer.clipToOutline = true
         binding.miniPlayerContainer.keepScreenOn = false
 
         host.onApplyModeLayout()
 
         if (keepPlaying) {
-            binding.miniPlayerView.post {
-                try {
-                    miniPlayer?.videoScale = VlcMediaPlayer.ScaleType.SURFACE_BEST_FIT
-                    miniPlayer?.updateVideoSurfaces()
-                } catch (_: Throwable) {
-                }
-            }
+            scheduleMiniSurfaceResync(expectFullscreen = false)
+        } else {
+            clearSurfaceResync()
         }
 
         fsExitedAtMs = SystemClock.elapsedRealtime()
