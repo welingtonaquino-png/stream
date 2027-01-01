@@ -370,21 +370,21 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("launch_on_boot", enabled).apply()
     }
 
-    // Buffer profile: 0=Rapido (1.5s), 1=Normal (2.5s), 2=Estavel (5s), 3=Anti-Travamento (10s, padrao)
+    // Buffer profile: 0=Rapido (1.5s), 1=Normal (2.5s, padrao), 2=Estavel (5s), 3=Anti-Travamento (10s)
     fun getBufferProfile(): Int {
-        if (!prefs.getBoolean("buffer_profile_v581_default", false)) {
+        if (!prefs.getBoolean("buffer_profile_v591_default", false)) {
             prefs.edit()
-                .putInt("buffer_profile", 3)
-                .putBoolean("buffer_profile_v581_default", true)
+                .putInt("buffer_profile", 1)
+                .putBoolean("buffer_profile_v591_default", true)
                 .apply()
-            return 3
+            return 1
         }
-        return prefs.getInt("buffer_profile", 3).coerceIn(0, 3)
+        return prefs.getInt("buffer_profile", 1).coerceIn(0, 3)
     }
     fun setBufferProfile(profile: Int) {
         prefs.edit()
             .putInt("buffer_profile", profile.coerceIn(0, 3))
-            .putBoolean("buffer_profile_v581_default", true)
+            .putBoolean("buffer_profile_v591_default", true)
             .apply()
     }
 

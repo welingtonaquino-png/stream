@@ -837,7 +837,9 @@ class MainActivity : AppCompatActivity() {
         for (item in railItems) {
             item.background = ThemeUtils.makeTabBackground(this, 10f)
         }
-        applyModeLayout()
+        if (::liveController.isInitialized && ::channelGuideAdapter.isInitialized) {
+            applyModeLayout()
+        }
         refreshTabAccentColors()
     }
 

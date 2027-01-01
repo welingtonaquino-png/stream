@@ -265,7 +265,7 @@ class SettingsPanelDialog(
             SettingRow(
                 icon = "⏱",
                 title = "Perfil de Buffer de Rede",
-                desc = "Anti-Travamento (10s) é o padrão para listas instáveis; use Rápido (1.5s) para zapping instantâneo.",
+                desc = "Normal (2.5s) é o padrão equilibrado; use Estável (5s) ou Anti-Travamento (10s) se a lista oscilar.",
                 value = bufText,
                 highlightValue = true
             ) {
