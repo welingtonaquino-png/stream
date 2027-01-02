@@ -2,7 +2,7 @@
 
 Player IPTV nativo para **Android TV Box e Celular Android** (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibVLC 3.6.5 + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v6.1.2)
+## Principais Recursos (v6.1.3)
 
 ### Interface UniTV Oficial, Navegação & Desempenho
 - **Interface UniTV Oficial como Padrão (+ Visual SKY / Claro TV+):** visual padrão no estilo **UniTV Oficial** (carvão `#111216` e vermelho carmesim `#E51923`), com abas superiores horizontais, divisão de 2 colunas em **TV Ao Vivo** (lista de canais à esquerda com nomes completos e rolagem *marquee* no foco + prévia grande à direita), **Menu Rápido de Canais** translúcido em 2 colunas (*Categorias* + *Lista de canais*) abrindo direto na categoria e no canal atual, e **faixa inferior translúcida** em tela cheia (número do canal, logo, programa atual em destaque, barra de progresso, *A seguir* e relógio). Também mantém a aba **GUIA TV** com grade horizontal e permite alternar entre o layout **UniTV Oficial** e o **Clássico 3 Zonas**, além de 5 temas visuais (**UniTV Oficial**, **Azul Sky**, **AMOLED**, **Cinema Vermelho** e **Cinema Dark**) com ajuste de fonte.

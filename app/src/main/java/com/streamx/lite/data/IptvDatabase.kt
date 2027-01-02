@@ -360,11 +360,12 @@ class IptvDatabase(
         val list = ArrayList<CategoryItem>()
         val db = readableDatabase
         val sql = """
-            SELECT c.id, c.name, COUNT(s.stream_id) AS cnt,
+            SELECT c.id, c.name, SUM(CASE WHEN s.stream_id IS NOT NULL AND hs.stream_id IS NULL THEN 1 ELSE 0 END) AS cnt,
                    CASE WHEN pb.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_locked,
                    CASE WHEN pc.category_id IS NOT NULL THEN 1 ELSE 0 END AS is_pinned
             FROM categories c
             LEFT JOIN streams s ON s.type = c.type AND s.category_id = c.id
+            LEFT JOIN hidden_streams hs ON hs.stream_id = s.stream_id AND hs.type = s.type
             LEFT JOIN parental_blocked pb ON pb.category_id = c.id AND pb.type = c.type
             LEFT JOIN hidden_categories hc ON hc.category_id = c.id AND hc.type = c.type
             LEFT JOIN pinned_categories pc ON pc.category_id = c.id AND pc.type = c.type
@@ -445,8 +446,9 @@ class IptvDatabase(
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
+            LEFT JOIN hidden_categories hc ON s.category_id = hc.category_id AND s.type = hc.type
             LEFT JOIN hidden_streams hs ON s.stream_id = hs.stream_id AND s.type = hs.type
-            $where AND hs.stream_id IS NULL
+            $where AND hs.stream_id IS NULL ${if (favoritesOnly) "" else "AND hc.category_id IS NULL"}
             ${if (sortAlphabetical) "ORDER BY s.name COLLATE NOCASE ASC" else "ORDER BY s.rowid ASC"}
             $limitClause
         """.trimIndent()
@@ -629,7 +631,9 @@ class IptvDatabase(
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
-            $where
+            LEFT JOIN hidden_categories hc ON s.category_id = hc.category_id AND s.type = hc.type
+            LEFT JOIN hidden_streams hs ON s.stream_id = hs.stream_id AND s.type = hs.type
+            $where AND hc.category_id IS NULL AND hs.stream_id IS NULL
             ORDER BY s.rowid ASC
             LIMIT 1 OFFSET $zeroBasedIndex
         """.trimIndent()
@@ -696,7 +700,9 @@ class IptvDatabase(
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
-            $where
+            LEFT JOIN hidden_categories hc ON s.category_id = hc.category_id AND s.type = hc.type
+            LEFT JOIN hidden_streams hs ON s.stream_id = hs.stream_id AND s.type = hs.type
+            $where AND hc.category_id IS NULL AND hs.stream_id IS NULL
             ORDER BY s.rowid $order
             LIMIT 1
         """.trimIndent()
