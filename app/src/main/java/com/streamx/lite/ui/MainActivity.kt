@@ -80,6 +80,7 @@ class MainActivity : AppCompatActivity() {
     private var lastBackPressMs = 0L
     private var lastFocusBeforeMenu: View? = null
     private var consumedLongPressOk: Boolean = false
+    private var mobileSplitActive: Boolean = false
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private var suppressSuggestionsOnce = false
@@ -143,6 +144,10 @@ class MainActivity : AppCompatActivity() {
             override fun handleOnBackPressed() {
                 if (binding.mainMenuDrawerPanel.visibility == View.VISIBLE) {
                     closeMainMenuDrawer()
+                    return
+                }
+                if (DeviceUtils.isCompactMobile(this@MainActivity) && mobileSplitActive) {
+                    closeMobileSplitPlayer()
                     return
                 }
                 if (liveController.handleBackInFullscreen()) return
@@ -396,7 +401,12 @@ class MainActivity : AppCompatActivity() {
             resetAndLoadStreams()
         }
         if (DeviceUtils.isCompactMobile(this)) {
-            liveController.releaseMiniPlayer()
+            if (mobileSplitActive && !liveController.isMiniPlayerActive()) {
+                mobileSplitActive = false
+                applyModeLayout()
+            } else if (!mobileSplitActive) {
+                liveController.releaseMiniPlayer()
+            }
             return
         }
         val lastId = prefs.getLastLiveChannelId()
@@ -509,7 +519,15 @@ class MainActivity : AppCompatActivity() {
                 liveController.focusedChannel = item
                 if (item.type == StreamType.LIVE) {
                     if (DeviceUtils.isCompactMobile(this)) {
-                        openFullPlayer(item)
+                        if (prefs.isMobileSplitPlayerEnabled()) {
+                            if (mobileSplitActive && liveController.previewChannel?.streamId == item.streamId) {
+                                openFullPlayer(item)
+                            } else {
+                                openInMobileSplitPlayer(item, epg)
+                            }
+                        } else {
+                            openFullPlayer(item)
+                        }
                     } else if (liveController.previewChannel?.streamId == item.streamId) {
                         liveController.openLiveChannelFullscreen(item)
                     } else {
@@ -547,7 +565,15 @@ class MainActivity : AppCompatActivity() {
             onClickChannel = { item, epg ->
                 liveController.focusedChannel = item
                 if (DeviceUtils.isCompactMobile(this)) {
-                    openFullPlayer(item)
+                    if (prefs.isMobileSplitPlayerEnabled()) {
+                        if (mobileSplitActive && liveController.previewChannel?.streamId == item.streamId) {
+                            openFullPlayer(item)
+                        } else {
+                            openInMobileSplitPlayer(item, epg)
+                        }
+                    } else {
+                        openFullPlayer(item)
+                    }
                 } else if (liveController.previewChannel?.streamId == item.streamId) {
                     liveController.openLiveChannelFullscreen(item)
                 } else {
@@ -689,9 +715,10 @@ class MainActivity : AppCompatActivity() {
         val uniTvLiveSplit = uniTvMode && !gridMode && !vm.guideMode
         val hideCats = vm.favoritesMode || vm.continueMode || vm.guideMode || uniTvLiveSplit
 
+        val showMobileSplit = compactMobile && mobileSplitActive
         binding.categoriesPanel.visibility = if (hideCats || compactMobile) View.GONE else View.VISIBLE
         binding.btnMobileCategory.visibility = if (!vm.favoritesMode && !vm.continueMode && compactMobile) View.VISIBLE else View.GONE
-        binding.previewPanel.visibility = if (gridMode || compactMobile) View.GONE else View.VISIBLE
+        binding.previewPanel.visibility = if (showMobileSplit) View.VISIBLE else if (gridMode || compactMobile) View.GONE else View.VISIBLE
         binding.timelineHeaderRow.visibility = if (vm.guideMode && !compactMobile) View.VISIBLE else View.GONE
         binding.uniTvChannelListHeader.visibility = if (uniTvLiveSplit) View.VISIBLE else View.GONE
         binding.tvActiveCategoryHeader.visibility = if (uniTvLiveSplit) View.GONE else View.VISIBLE
@@ -716,7 +743,42 @@ class MainActivity : AppCompatActivity() {
             val previewLp = binding.previewPanel.layoutParams as? android.widget.LinearLayout.LayoutParams
             val miniLp = binding.miniPlayerContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
             val infoLp = binding.previewInfoContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
-            if (uniTvLiveSplit) {
+            if (compactMobile) {
+                binding.mainWorkspace.orientation = android.widget.LinearLayout.VERTICAL
+                if (showMobileSplit) {
+                    if (binding.mainWorkspace.indexOfChild(binding.previewPanel) != 0) {
+                        binding.mainWorkspace.removeView(binding.previewPanel)
+                        binding.mainWorkspace.addView(binding.previewPanel, 0)
+                    }
+                    val targetH = (resources.displayMetrics.widthPixels * 9 / 16)
+                        .coerceIn((185 * dp).toInt(), (resources.displayMetrics.heightPixels * 0.40f).toInt())
+                    previewLp?.let {
+                        it.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        it.height = android.view.ViewGroup.LayoutParams.WRAP_CONTENT
+                        it.weight = 0f
+                        binding.previewPanel.layoutParams = it
+                    }
+                    binding.previewPanel.setPadding(0, 0, 0, 0)
+                    miniLp?.let {
+                        it.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                        it.height = targetH
+                        it.weight = 0f
+                        binding.miniPlayerContainer.layoutParams = it
+                    }
+                    binding.previewInfoContainer.visibility = View.GONE
+                } else {
+                    binding.previewInfoContainer.visibility = View.VISIBLE
+                }
+                streamsLp?.let {
+                    it.width = android.view.ViewGroup.LayoutParams.MATCH_PARENT
+                    it.height = 0
+                    it.weight = 1f
+                    binding.streamsContainer.layoutParams = it
+                }
+            } else {
+                binding.mainWorkspace.orientation = android.widget.LinearLayout.HORIZONTAL
+                binding.previewInfoContainer.visibility = View.VISIBLE
+                if (uniTvLiveSplit) {
                 streamsLp?.let {
                     it.width = (370 * dp).toInt()
                     it.weight = 0f
@@ -763,6 +825,7 @@ class MainActivity : AppCompatActivity() {
                 }
                 binding.tvPreviewDesc.visibility = View.VISIBLE
             }
+            }
         }
         binding.tabLive.visibility = topTabVis
         binding.tabGuide.visibility = topTabVis
@@ -779,7 +842,8 @@ class MainActivity : AppCompatActivity() {
         binding.btnQualityFilter.visibility = View.GONE
         binding.btnQualityFilter.text = qualityFilterShortLabel(prefs.getLiveQualityFilter())
         binding.liveQualityChipsBar.visibility = if (showQuality && !vm.guideMode && !uniTvLiveSplit) View.VISIBLE else View.GONE
-        binding.tvMiniFsIcon.visibility = if (uniTvLiveSplit && !liveController.isInstantFullscreen) View.VISIBLE else View.GONE
+        binding.tvMiniFsIcon.visibility = if ((uniTvLiveSplit || showMobileSplit) && !liveController.isInstantFullscreen) View.VISIBLE else View.GONE
+        binding.tvMiniCloseIcon.visibility = if (showMobileSplit && !liveController.isInstantFullscreen) View.VISIBLE else View.GONE
         syncLiveQualityChips(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
         if (!gridMode || vm.continueMode) {
@@ -1178,10 +1242,15 @@ class MainActivity : AppCompatActivity() {
             }
         }
         binding.tvMiniFsIcon.setOnClickListener {
-            val ch = liveController.previewChannel ?: liveController.focusedChannel
-            if (ch != null && ch.type == StreamType.LIVE) {
+            val ch = liveController.previewChannel ?: liveController.focusedChannel ?: return@setOnClickListener
+            if (DeviceUtils.isCompactMobile(this)) {
+                openFullPlayer(ch)
+            } else if (ch.type == StreamType.LIVE) {
                 liveController.openLiveChannelFullscreen(ch)
             }
+        }
+        binding.tvMiniCloseIcon.setOnClickListener {
+            closeMobileSplitPlayer()
         }
         binding.tvUniTvListTitle.setOnClickListener {
             binding.btnMobileCategory.performClick()
@@ -1793,7 +1862,15 @@ class MainActivity : AppCompatActivity() {
             }
             startActivity(i)
         } else if (item.type == StreamType.VOD) {
-            openMovieDetail(item)
+            if (DeviceUtils.isCompactMobile(this) && prefs.isMobileSplitPlayerEnabled()) {
+                if (mobileSplitActive && liveController.previewChannel?.streamId == item.streamId) {
+                    openFullPlayer(item)
+                } else {
+                    openInMobileSplitPlayer(item, null)
+                }
+            } else {
+                openMovieDetail(item)
+            }
         } else if (item.type == StreamType.LIVE && !DeviceUtils.isCompactMobile(this)) {
             liveController.openLiveChannelFullscreen(item)
         } else {
@@ -1858,6 +1935,23 @@ class MainActivity : AppCompatActivity() {
             }
         }
         return super.dispatchKeyEvent(event)
+    }
+
+    private fun openInMobileSplitPlayer(item: StreamItem, epg: EpgNowNext?) {
+        mobileSplitActive = true
+        liveController.previewChannel = item
+        liveController.focusedChannel = item
+        channelGuideAdapter.setActiveStream(item.streamId)
+        timelineEpgAdapter.setActiveStream(item.streamId)
+        applyModeLayout()
+        liveController.updatePreviewPanelInfo(item, epg)
+        liveController.playInMiniPlayer(item)
+    }
+
+    private fun closeMobileSplitPlayer() {
+        mobileSplitActive = false
+        liveController.releaseMiniPlayer()
+        applyModeLayout()
     }
 
     private fun openFullPlayer(item: StreamItem, forceAdvancedPlayer: Boolean = false) {

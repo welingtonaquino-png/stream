@@ -311,6 +311,16 @@ class SettingsPanelDialog(
                     .show()
             },
             SettingRow(
+                icon = "📱",
+                title = "Tela Dividida no Celular",
+                desc = "Reproduz canais e filmes na metade superior da tela mantendo o menu de escolha embaixo (toque em ⛶ para tela cheia).",
+                value = if (prefs.isMobileSplitPlayerEnabled()) "ATIVADO" else "Tela Cheia Direta",
+                highlightValue = prefs.isMobileSplitPlayerEnabled()
+            ) {
+                prefs.setMobileSplitPlayerEnabled(!prefs.isMobileSplitPlayerEnabled())
+                renderCards()
+            },
+            SettingRow(
                 icon = "🕒",
                 title = "Relógio Fixo no Player",
                 desc = "Exibe discretamente a hora atual no canto superior durante a tela cheia.",

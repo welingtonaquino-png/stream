@@ -296,6 +296,10 @@ class PrefsManager(context: Context) {
     fun getPrevLiveChannelId(): String = prefs.getString(pKey("prev_live_id"), "") ?: ""
 
     fun isAutoStartTv(): Boolean = prefs.getBoolean("auto_start_tv", false)
+    fun isMobileSplitPlayerEnabled(): Boolean = prefs.getBoolean("mobile_split_player", true)
+    fun setMobileSplitPlayerEnabled(enabled: Boolean) {
+        prefs.edit().putBoolean("mobile_split_player", enabled).apply()
+    }
     fun setAutoStartTv(enabled: Boolean) {
         prefs.edit().putBoolean("auto_start_tv", enabled).apply()
     }

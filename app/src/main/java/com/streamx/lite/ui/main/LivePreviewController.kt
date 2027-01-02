@@ -83,6 +83,7 @@ class LivePreviewController(
     }
 
     private var miniLibVlc: LibVLC? = null
+    private var miniLibVlcIsLive: Boolean = true
     private var miniPlayer: VlcMediaPlayer? = null
     var previewChannel: StreamItem? = null
     var focusedChannel: StreamItem? = null
@@ -111,6 +112,8 @@ class LivePreviewController(
     private var surfaceLayoutListener: View.OnLayoutChangeListener? = null
 
     private fun dpToPx(dp: Int): Int = (dp * activity.resources.displayMetrics.density).toInt()
+
+    fun isMiniPlayerActive(): Boolean = miniPlayer != null && previewChannel != null
 
     fun isMiniPlayerReadyForHandoff(streamId: String): Boolean =
         previewChannel?.streamId == streamId && miniPlayer != null && miniLibVlc != null
@@ -193,9 +196,14 @@ class LivePreviewController(
     }
 
     fun playInMiniPlayer(item: StreamItem) {
-        if (DeviceUtils.isCompactMobile(activity)) return
-        if (item.type == StreamType.LIVE) prefs.recordLiveChannel(item.streamId)
+        val isLive = (item.type == StreamType.LIVE)
+        if (isLive) prefs.recordLiveChannel(item.streamId)
         binding.tvMiniHint.visibility = View.GONE
+        if (DeviceUtils.isCompactMobile(activity)) {
+            binding.tvMiniLiveBadge.text = if (isLive) "● AO VIVO • ${item.name}" else "▶ ${item.name}"
+        } else {
+            binding.tvMiniLiveBadge.text = if (isLive) "● AO VIVO" else "▶ FILME"
+        }
         previewReconnectJob?.cancel()
         previewFreezeWatchdogJob?.cancel()
         previewTriedFallback = false
@@ -208,10 +216,14 @@ class LivePreviewController(
         val creds = credsProvider()
         val preferHls = prefs.isPreferHlsLive()
         val primaryUrl = creds.buildStreamUrl(item, preferHls = preferHls)
-        val fallbackUrl = creds.buildStreamUrl(item, preferHls = !preferHls)
-        val cacheMs = app.getCacheMs(true)
+        val fallbackUrl = if (isLive) creds.buildStreamUrl(item, preferHls = !preferHls) else ""
+        val cacheMs = app.getCacheMs(isLive)
 
-        val vlc = miniLibVlc ?: app.createLibVlc(activity.applicationContext, true).also { miniLibVlc = it }
+        if (miniLibVlc != null && miniLibVlcIsLive != isLive) {
+            releaseMiniPlayer()
+        }
+        miniLibVlcIsLive = isLive
+        val vlc = miniLibVlc ?: app.createLibVlc(activity.applicationContext, isLive).also { miniLibVlc = it }
         val mp = miniPlayer ?: VlcMediaPlayer(vlc).also {
             it.attachViews(binding.miniPlayerView, null, false, false)
             miniPlayer = it
@@ -319,6 +331,7 @@ class LivePreviewController(
         startUrl(primaryUrl)
 
         previewFreezeWatchdogJob?.cancel()
+        if (!isLive) return
         previewFreezeWatchdogJob = activity.lifecycleScope.launch {
             val activeStallLimitMs = 2000L
             val initialStallLimitMs = (cacheMs.toLong() + 6500L).coerceIn(8500L, 18000L)

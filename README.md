@@ -2,14 +2,14 @@
 
 Player IPTV nativo para **Android TV Box e Celular Android** (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibVLC 3.6.5 + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v6.1.4)
+## Principais Recursos (v6.2.0)
 
 ### Interface UniTV Oficial, Navegação & Desempenho
 - **Interface UniTV Oficial como Padrão (+ Visual SKY / Claro TV+):** visual padrão no estilo **UniTV Oficial** (carvão `#111216` e vermelho carmesim `#E51923`), com abas superiores horizontais, divisão de 2 colunas em **TV Ao Vivo** (lista de canais à esquerda com nomes completos e rolagem *marquee* no foco + prévia grande à direita), **Menu Rápido de Canais** translúcido em 2 colunas (*Categorias* + *Lista de canais*) abrindo direto na categoria e no canal atual, e **faixa inferior translúcida** em tela cheia (número do canal, logo, programa atual em destaque, barra de progresso, *A seguir* e relógio). Também mantém a aba **GUIA TV** com grade horizontal e permite alternar entre o layout **UniTV Oficial** e o **Clássico 3 Zonas**, além de 5 temas visuais (**UniTV Oficial**, **Azul Sky**, **AMOLED**, **Cinema Vermelho** e **Cinema Dark**) com ajuste de fonte.
 - **Transição Instantânea (0 ms) Mini-Player ↔ Tela Cheia & Foco D-Pad Nítido:** alternância imediata entre o menu principal e a tela cheia sem tela preta, sem encolhimento de vídeo no canto e sem congelamento de imagem ao retornar ao menu. Navegação D-Pad encadeada em todos os botões (Tela Cheia, Guia 24h, Favoritar, Busca, Filtros e Configurações) com borda branca de destaque e escala suave no foco.
 - **Prateleira Continuar Assistindo & Próximo Episódio entre Temporadas:** faixa horizontal dedicada no topo de **Filmes** e **Séries**, salvamento periódico a cada 15s, remoção automática de filmes concluídos, retenção inteligente de séries enquanto houver próximos episódios, transição contínua inclusive de final de temporada para o `S+1 E01` e opção para ligar/desligar o próximo episódio automático.
 - **Integração com a Tela Inicial do Android TV (API 26+):** publica automaticamente títulos em andamento na faixa nativa **Continuar Assistindo (Watch Next)** e mantém o canal de prévia **"Favoritos & Continuar"** com *deep-links* `streamxlite://play` (ativável em **⚙ Config → TV Box & Automação**).
-- **Modo Mobile com Barra Inferior:** detecção automática de celular com orientação livre, barra inferior (**Ao Vivo**, **Filmes**, **Séries**, **Favoritos**, **Continuar**) e grade adaptativa.
+- **Modo Mobile com Tela Dividida & Barra Inferior:** reproduz canais e filmes na parte superior da tela enquanto você continua navegando pelos menus e categorias na parte inferior (toque em `⛶` para tela cheia ou `✕` para recolher; alternável em **⚙ Config → Tela Dividida no Celular**), com orientação livre e barra inferior.
 - **Scroll Fluido 60fps & Arquitetura Modular:** `MainActivity` modularizada em `MainCatalogViewModel`, `LivePreviewController` e `MainDialogsController`; SQLite WAL atômico com banco isolado por perfil, busca global sem acentos (`search_name`), páginas de 100 itens e fallback de capas/logos (**iTunes → Wikipedia → TVMaze** + `tv-logos`).
 
 ### Player 100% LibVLC, Recuperação Automática, Catch-up & Idiomas
