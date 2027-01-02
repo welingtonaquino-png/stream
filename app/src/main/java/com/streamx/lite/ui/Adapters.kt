@@ -545,6 +545,7 @@ class ChannelGuideAdapter(
         holder.binding.root.setOnClickListener {
             onClickChannel(item, repo.getCachedEpg(item.streamId, item.name))
         }
+        holder.binding.root.isLongClickable = true
         holder.binding.root.setOnLongClickListener {
             val idx = holder.bindingAdapterPosition
             if (idx != RecyclerView.NO_POSITION && onLongClickChannel != null) {

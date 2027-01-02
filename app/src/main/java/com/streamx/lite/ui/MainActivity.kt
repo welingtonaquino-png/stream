@@ -79,6 +79,7 @@ class MainActivity : AppCompatActivity() {
 
     private var lastBackPressMs = 0L
     private var lastFocusBeforeMenu: View? = null
+    private var consumedLongPressOk: Boolean = false
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private var suppressSuggestionsOnce = false
@@ -1198,18 +1199,20 @@ class MainActivity : AppCompatActivity() {
         binding.btnUniTvCatNext.setOnClickListener { cycleUniTvCategory(+1) }
         binding.btnMobileCategory.setOnClickListener {
             if (vm.currentCategories.isEmpty()) return@setOnClickListener
-            val names = vm.currentCategories.map { c ->
+            val catLabels = vm.currentCategories.map { c ->
                 val lock = if (c.isLocked) "🔒 " else ""
                 val cnt = if (c.count > 0) " (${c.count})" else ""
                 "$lock${c.name}$cnt"
-            }.toTypedArray()
+            }
+            val names = (listOf("🗑 Remover / Gerenciar categorias...") + catLabels).toTypedArray()
             AlertDialog.Builder(this)
                 .setTitle("Selecionar Categoria")
                 .setItems(names) { _, which ->
-                    vm.currentCategories.getOrNull(which)?.let { selectCategory(it) }
-                }
-                .setNeutralButton("🗑 Remover categorias") { _, _ ->
-                    showBulkRemoveCategoriesDialog()
+                    if (which == 0) {
+                        showBulkRemoveCategoriesDialog()
+                    } else {
+                        vm.currentCategories.getOrNull(which - 1)?.let { selectCategory(it) }
+                    }
                 }
                 .setNegativeButton("Fechar", null)
                 .show()
@@ -1264,6 +1267,33 @@ class MainActivity : AppCompatActivity() {
         binding.menuItemQuality.setOnClickListener {
             closeMainMenuDrawer()
             showLiveQualityFilterDialog()
+        }
+        binding.menuItemRemoveCategories.setOnClickListener {
+            closeMainMenuDrawer()
+            showBulkRemoveCategoriesDialog()
+        }
+        binding.menuItemRemoveChannel.setOnClickListener {
+            closeMainMenuDrawer()
+            val target = liveController.focusedChannel ?: liveController.previewChannel
+            if (target == null) {
+                AppToast.show(this, "Selecione um canal primeiro.", longDuration = false)
+                return@setOnClickListener
+            }
+            val pos = channelGuideAdapter.findPositionByStreamId(target.streamId)
+            AlertDialog.Builder(this)
+                .setTitle("Remover canal?")
+                .setMessage("Remover '${target.name}' da lista? (Você pode restaurar em ⚙ Config → Reexibir Canais Ocultos)")
+                .setPositiveButton("Remover") { _, _ ->
+                    lifecycleScope.launch(Dispatchers.IO) {
+                        db.setStreamHidden(target.streamId, target.type, true)
+                        withContext(Dispatchers.Main) {
+                            if (pos >= 0) channelGuideAdapter.removeAt(pos) else resetAndLoadStreams()
+                            AppToast.show(this@MainActivity, "Canal '${target.name}' removido.", longDuration = false)
+                        }
+                    }
+                }
+                .setNegativeButton("Cancelar", null)
+                .show()
         }
         binding.menuItemRecents.setOnClickListener {
             closeMainMenuDrawer()
@@ -1501,6 +1531,8 @@ class MainActivity : AppCompatActivity() {
         binding.tvMenuAccountInfo.text = "$profileTag • v${BuildConfig.VERSION_NAME}"
         binding.menuItemTheme.text = "🎨 Tema: ${ThemeUtils.themeName(prefs.getAppTheme())}"
         binding.menuItemQuality.text = "📺 Qualidade: ${qualityFilterShortLabel(prefs.getLiveQualityFilter())}"
+        val focusedCh = liveController.focusedChannel ?: liveController.previewChannel
+        binding.menuItemRemoveChannel.text = if (focusedCh != null) "🗑 Remover: ${focusedCh.name}" else "🗑 Remover Canal Atual"
         binding.menuItemGlobalSearch.text = "🔍 Busca Global: ${if (vm.globalSearchMode) "Ativada" else "Desativada"}"
     }
 
@@ -1802,6 +1834,28 @@ class MainActivity : AppCompatActivity() {
                 showQuickMainMenuDialog()
             }
             return true
+        }
+        if (!liveController.isInstantFullscreen &&
+            binding.mainMenuDrawerPanel.visibility != View.VISIBLE &&
+            (event.keyCode == KeyEvent.KEYCODE_DPAD_CENTER || event.keyCode == KeyEvent.KEYCODE_ENTER)
+        ) {
+            if (event.action == KeyEvent.ACTION_DOWN) {
+                if (event.repeatCount == 0) {
+                    consumedLongPressOk = false
+                } else if (event.repeatCount == 5 && !consumedLongPressOk) {
+                    val focused = currentFocus
+                    if (focused != null && focused.isLongClickable) {
+                        consumedLongPressOk = true
+                        focused.performLongClick()
+                        return true
+                    }
+                } else if (consumedLongPressOk) {
+                    return true
+                }
+            } else if (event.action == KeyEvent.ACTION_UP && consumedLongPressOk) {
+                consumedLongPressOk = false
+                return true
+            }
         }
         return super.dispatchKeyEvent(event)
     }

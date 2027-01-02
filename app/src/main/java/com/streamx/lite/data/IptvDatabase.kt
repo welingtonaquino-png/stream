@@ -451,17 +451,26 @@ class IptvDatabase(
             $limitClause
         """.trimIndent()
 
-        val preferredItems = HashMap<String, StreamItem>()
+        val preferredItems = LinkedHashMap<String, StreamItem>()
         if (filterAffiliates) {
             for ((fam, keptId) in preferredAffiliates) {
-                getStreamById(keptId, StreamType.LIVE)?.let { preferredItems[fam] = it }
+                if (!isStreamHidden(keptId, StreamType.LIVE)) {
+                    getStreamById(keptId, StreamType.LIVE)?.let { pref ->
+                        preferredItems[fam] = if (!categoryId.isNullOrEmpty() && categoryId != "ALL") {
+                            pref.copy(categoryId = categoryId)
+                        } else {
+                            pref
+                        }
+                    }
+                }
             }
         }
+        val ensureInOpenCategory = filterAffiliates && preferredItems.isNotEmpty() && isOpenBroadcastCategory(categoryId)
         val emittedFamilies = HashSet<String>()
 
         if (!applyQualityFilter) {
+            var skipped = 0
             db.rawQuery(sql, args.toTypedArray()).use { c ->
-                var skipped = 0
                 while (c.moveToNext()) {
                     val name = c.getString(1)
                     var itemToAdd: StreamItem? = null
@@ -478,6 +487,18 @@ class IptvDatabase(
                     }
                     list.add(itemToAdd ?: readStreamRow(c))
                     if (filterAffiliates && list.size >= limit) break
+                }
+            }
+            if (ensureInOpenCategory && list.size < limit) {
+                for ((fam, prefItem) in preferredItems) {
+                    if (emittedFamilies.add(fam)) {
+                        if (skipped < offset) {
+                            skipped++
+                            continue
+                        }
+                        list.add(prefItem)
+                        if (list.size >= limit) break
+                    }
                 }
             }
             return list
@@ -498,17 +519,23 @@ class IptvDatabase(
             while (c.moveToNext()) {
                 val name = c.getString(1)
                 var item = readStreamRow(c)
+                var isPreferredMatch = false
                 if (filterAffiliates) {
                     val fam = XmltvEpgFallback.getNetworkFamilyKey(name)
                     if (fam != null && preferredItems.containsKey(fam)) {
                         if (!emittedFamilies.add(fam)) continue
                         item = preferredItems[fam] ?: item
+                        isPreferredMatch = true
                     }
                 }
                 val tier = detectChannelQualityTier(item.name)
-                if (targetTier > 0 && tier != targetTier) continue
+                if (!isPreferredMatch && targetTier > 0 && tier != targetTier) continue
 
-                val key = normalizeChannelBaseKey(item.name).ifBlank { item.streamId }
+                val key = if (isPreferredMatch) {
+                    "__pref_${item.streamId}"
+                } else {
+                    normalizeChannelBaseKey(item.name).ifBlank { item.streamId }
+                }
                 val existing = bestByKey[key]
                 if (existing == null) {
                     orderedKeys.add(key)
@@ -520,12 +547,43 @@ class IptvDatabase(
             }
         }
 
+        if (ensureInOpenCategory) {
+            for ((fam, prefItem) in preferredItems) {
+                if (emittedFamilies.add(fam)) {
+                    val key = "__pref_${prefItem.streamId}"
+                    if (!bestByKey.containsKey(key)) {
+                        orderedKeys.add(key)
+                        bestByKey[key] = prefItem to detectChannelQualityTier(prefItem.name)
+                    }
+                }
+            }
+        }
+
         val start = offset.coerceAtLeast(0)
         val end = (start + limit).coerceAtMost(orderedKeys.size)
         for (i in start until end) {
             bestByKey[orderedKeys[i]]?.first?.let { list.add(it) }
         }
         return list
+    }
+
+    private fun isStreamHidden(streamId: String, type: String): Boolean {
+        readableDatabase.rawQuery(
+            "SELECT 1 FROM hidden_streams WHERE stream_id = ? AND type = ? LIMIT 1",
+            arrayOf(streamId, type)
+        ).use { c -> return c.moveToFirst() }
+    }
+
+    private fun isOpenBroadcastCategory(categoryId: String?): Boolean {
+        if (categoryId.isNullOrBlank() || categoryId == "ALL") return false
+        readableDatabase.rawQuery(
+            "SELECT name FROM categories WHERE id = ? AND type = ? LIMIT 1",
+            arrayOf(categoryId, StreamType.LIVE)
+        ).use { c ->
+            if (!c.moveToFirst()) return false
+            val norm = normalizeForSearch(c.getString(0).orEmpty())
+            return norm.contains("abert")
+        }
     }
 
     private fun detectChannelQualityTier(rawName: String): Int =

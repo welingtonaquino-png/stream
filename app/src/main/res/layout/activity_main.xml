@@ -569,6 +569,7 @@
                     android:clickable="true"
                     android:ellipsize="end"
                     android:focusable="true"
+                    android:longClickable="true"
                     android:gravity="center"
                     android:maxLines="1"
                     android:nextFocusDown="@+id/rvStreams"
@@ -1616,6 +1617,36 @@ Continuar"
                     android:paddingHorizontal="14dp"
                     android:text="📺 Qualidade: Todas"
                     android:textColor="#FFFFFF"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/menuItemRemoveCategories"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_drawer_item"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:paddingHorizontal="14dp"
+                    android:text="🗑 Remover Categorias"
+                    android:textColor="#FCA5A5"
+                    android:textSize="13sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/menuItemRemoveChannel"
+                    android:layout_width="match_parent"
+                    android:layout_height="44dp"
+                    android:layout_marginBottom="8dp"
+                    android:background="@drawable/bg_drawer_item"
+                    android:focusable="true"
+                    android:gravity="center_vertical"
+                    android:maxLines="1"
+                    android:ellipsize="end"
+                    android:paddingHorizontal="14dp"
+                    android:text="🗑 Remover Canal Atual"
+                    android:textColor="#FCA5A5"
                     android:textSize="13sp"
                     android:textStyle="bold" />
 
