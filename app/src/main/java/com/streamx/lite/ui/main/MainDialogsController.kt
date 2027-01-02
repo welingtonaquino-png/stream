@@ -119,6 +119,16 @@ class MainDialogsController(
                     }
                 }
 
+                override fun onRestoreHiddenStreams() {
+                    activity.lifecycleScope.launch(Dispatchers.IO) {
+                        val restored = dbProvider().unhideAllStreams()
+                        withContext(Dispatchers.Main) {
+                            AppToast.show(activity, "$restored canal(is) restaurado(s).", longDuration = false)
+                            host.onReloadCategoriesAndStreams()
+                        }
+                    }
+                }
+
                 override fun onConfigureParentalPin(onUpdated: () -> Unit) = configureParentalPin(onUpdated)
 
                 override fun onAutoBlockAdultCategories() {

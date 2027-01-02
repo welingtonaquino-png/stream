@@ -335,7 +335,8 @@ class ChannelGuideAdapter(
     private val creds: Credentials,
     private val onFocusChannel: (StreamItem, EpgNowNext?) -> Unit,
     private val onClickChannel: (StreamItem, EpgNowNext?) -> Unit,
-    private val onToggleFavorite: (StreamItem, Int) -> Unit
+    private val onToggleFavorite: (StreamItem, Int) -> Unit,
+    private val onLongClickChannel: ((StreamItem, Int) -> Unit)? = null
 ) : RecyclerView.Adapter<ChannelGuideAdapter.VH>() {
 
     companion object {
@@ -390,6 +391,14 @@ class ChannelGuideAdapter(
         if (position in items.indices) {
             items[position] = items[position].copy(isFavorite = isFav)
             notifyItemChanged(position)
+        }
+    }
+
+    fun removeAt(position: Int) {
+        if (position in items.indices) {
+            items.removeAt(position)
+            notifyItemRemoved(position)
+            notifyItemRangeChanged(position, (items.size - position).coerceAtLeast(0))
         }
     }
 
@@ -535,6 +544,13 @@ class ChannelGuideAdapter(
         }
         holder.binding.root.setOnClickListener {
             onClickChannel(item, repo.getCachedEpg(item.streamId, item.name))
+        }
+        holder.binding.root.setOnLongClickListener {
+            val idx = holder.bindingAdapterPosition
+            if (idx != RecyclerView.NO_POSITION && onLongClickChannel != null) {
+                onLongClickChannel.invoke(item, idx)
+                true
+            } else false
         }
         holder.binding.btnFavorite.setOnClickListener {
             val idx = holder.bindingAdapterPosition

@@ -31,6 +31,7 @@ class SettingsPanelDialog(
         fun onShowSubtitleStyle(onUpdated: () -> Unit)
         fun onShowServerProfiles()
         fun onRestoreHiddenCategories()
+        fun onRestoreHiddenStreams()
         fun onManagePreferredAffiliates(onUpdated: () -> Unit)
         fun onManageReminders(onUpdated: () -> Unit)
         fun onShowCrashLogs(onUpdated: () -> Unit)
@@ -559,11 +560,20 @@ class SettingsPanelDialog(
             SettingRow(
                 icon = "👁",
                 title = "Reexibir Categorias Ocultas",
-                desc = "Restaura todas as categorias que você ocultou manualmente na barra lateral.",
+                desc = "Restaura todas as categorias removidas no modo UniTV, barra lateral ou menu rápido.",
                 value = "Restaurar",
                 highlightValue = false
             ) {
                 callbacks.onRestoreHiddenCategories()
+            },
+            SettingRow(
+                icon = "📺",
+                title = "Reexibir Canais Ocultos",
+                desc = "Restaura todos os canais individuais que você removeu manualmente da lista.",
+                value = "Restaurar",
+                highlightValue = false
+            ) {
+                callbacks.onRestoreHiddenStreams()
             }
         )
     }

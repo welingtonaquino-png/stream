@@ -2,7 +2,7 @@
 
 Player IPTV nativo para **Android TV Box e Celular Android** (**Xtream Codes + M3U/M3U8**) ultra-fluido em **Kotlin + LibVLC 3.6.5 + SQLite**, projetado para rodar liso em **Android TV Box** de pouca memória RAM e se adaptar automaticamente ao **Modo Mobile** em celulares Android.
 
-## Principais Recursos (v6.0.2)
+## Principais Recursos (v6.1.0)
 
 ### Interface UniTV Oficial, Navegação & Desempenho
 - **Interface UniTV Oficial como Padrão (+ Visual SKY / Claro TV+):** visual padrão no estilo **UniTV Oficial** (carvão `#111216` e vermelho carmesim `#E51923`), com abas superiores horizontais, divisão de 2 colunas em **TV Ao Vivo** (lista de canais à esquerda com nomes completos e rolagem *marquee* no foco + prévia grande à direita), **Menu Rápido de Canais** translúcido em 2 colunas (*Categorias* + *Lista de canais*) abrindo direto na categoria e no canal atual, e **faixa inferior translúcida** em tela cheia (número do canal, logo, programa atual em destaque, barra de progresso, *A seguir* e relógio). Também mantém a aba **GUIA TV** com grade horizontal e permite alternar entre o layout **UniTV Oficial** e o **Clássico 3 Zonas**, além de 5 temas visuais (**UniTV Oficial**, **Azul Sky**, **AMOLED**, **Cinema Vermelho** e **Cinema Dark**) com ajuste de fonte.
@@ -31,7 +31,7 @@ Player IPTV nativo para **Android TV Box e Celular Android** (**Xtream Codes + M
 ## Arquitetura & Otimização do APK
 - **Linguagem:** Kotlin + ViewBinding + Coroutines + `ViewModel` (`compileSdk = 35`, `targetSdk = 34`, `minSdk = 21`)
 - **Mídia & Background:** `org.videolan.android:libvlc-all:3.6.5`, `androidx.work:work-runtime-ktx:2.9.1` e `androidx.lifecycle:lifecycle-viewmodel-ktx:2.8.6`
-- **Banco, Rede & Imagens:** `SQLiteOpenHelper` v7 (WAL + staging atômico + DB por perfil), OkHttp `4.12.0`, Gson `2.11.0`, Coil `2.7.0` e ZXing `4.3.0`
+- **Banco, Rede & Imagens:** `SQLiteOpenHelper` v8 (WAL + staging atômico + DB por perfil), OkHttp `4.12.0`, Gson `2.11.0`, Coil `2.7.0` e ZXing `4.3.0`
 - **APKs Separados por ABI:** `splits.abi` gera APKs enxutos específicos para `arm64-v8a` e `armeabi-v7a` (~45% menores por remover bibliotecas nativas LibVLC de outra arquitetura), além do APK universal de compatibilidade, todos com R8/ProGuard e `shrinkResources`.
 - **Qualidade & Testes:** análise estática com **Detekt** (`config/detekt/detekt.yml`), atualização automática de dependências via **Dependabot** (`.github/dependabot.yml`) e testes unitários JVM (`gradle testDebugUnitTest --no-daemon`) cobrindo URLs/timeshift, normalização/busca, XMLTV, M3U, PIN, OTA (ABI/rollout/obrigatória), política de reconexão, seleção de faixas de idioma e mascaramento de crash logs.
 

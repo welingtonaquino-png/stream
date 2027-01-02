@@ -79,6 +79,7 @@ class LivePreviewController(
         fun onOpenExternalFullPlayer(item: StreamItem)
         fun onFavoriteToggled(item: StreamItem, nowFav: Boolean)
         fun findGuidePositionByStreamId(streamId: String): Int
+        fun onReloadCategoriesAndStreams()
     }
 
     private var miniLibVlc: LibVLC? = null
@@ -911,13 +912,51 @@ class LivePreviewController(
         }
         val existing = miniSideCatsAdapter
         if (existing == null) {
-            val adapter = SideGuideCategoryAdapter(cats, selectedIdx) { idx, cat ->
-                if (sideGuideCatIndex != idx) {
-                    sideGuideCatIndex = idx
-                    miniSideCatsAdapter?.setSelectedIndex(idx)
-                    loadMiniSideGuideCategory(cat.id, cat.name, debounceMs = 120L, focusChannels = false)
+            val adapter = SideGuideCategoryAdapter(
+                items = cats,
+                selectedIndex = selectedIdx,
+                onSelect = { idx, cat ->
+                    if (sideGuideCatIndex != idx) {
+                        sideGuideCatIndex = idx
+                        miniSideCatsAdapter?.setSelectedIndex(idx)
+                        loadMiniSideGuideCategory(cat.id, cat.name, debounceMs = 120L, focusChannels = false)
+                    }
+                },
+                onLongClick = { cat ->
+                    if (cat.id != "ALL") {
+                        val pinLabel = if (cat.isPinned) "Desafixar do topo" else "Fixar no topo 📌"
+                        androidx.appcompat.app.AlertDialog.Builder(activity)
+                            .setTitle(cat.name)
+                            .setItems(arrayOf(pinLabel, "🗑 Remover / Ocultar categoria")) { _, which ->
+                                when (which) {
+                                    0 -> {
+                                        val nextPin = !cat.isPinned
+                                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                                            dbProvider().setCategoryPinned(cat.id, cat.type, nextPin)
+                                            withContext(Dispatchers.Main) {
+                                                AppToast.show(activity, if (nextPin) "'${cat.name}' fixada no topo." else "'${cat.name}' desafixada.", longDuration = false)
+                                                host.onReloadCategoriesAndStreams()
+                                                openMiniSideGuide()
+                                            }
+                                        }
+                                    }
+                                    1 -> {
+                                        activity.lifecycleScope.launch(Dispatchers.IO) {
+                                            dbProvider().setCategoryHidden(cat.id, cat.type, true)
+                                            withContext(Dispatchers.Main) {
+                                                AppToast.show(activity, "'${cat.name}' removida. (Restaure em ⚙ Config)", longDuration = false)
+                                                host.onReloadCategoriesAndStreams()
+                                                openMiniSideGuide()
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
+                    }
                 }
-            }
+            )
             miniSideCatsAdapter = adapter
             binding.rvMiniSideCats.adapter = adapter
         } else {
@@ -1000,13 +1039,33 @@ class LivePreviewController(
                         showFsOsdTemporarily()
                     },
                     onLongClickFav = { picked ->
-                        activity.lifecycleScope.launch(Dispatchers.IO) {
-                            val nowFav = dbProvider().toggleFavorite(picked.streamId, picked.type)
-                            withContext(Dispatchers.Main) {
-                                host.onFavoriteToggled(picked, nowFav)
-                                AppToast.show(activity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", longDuration = false)
+                        val favLabel = if (picked.isFavorite) "☆ Remover dos Favoritos" else "★ Adicionar aos Favoritos"
+                        androidx.appcompat.app.AlertDialog.Builder(activity)
+                            .setTitle(picked.name)
+                            .setItems(arrayOf(favLabel, "🗑 Remover / Ocultar canal")) { _, which ->
+                                when (which) {
+                                    0 -> activity.lifecycleScope.launch(Dispatchers.IO) {
+                                        val nowFav = dbProvider().toggleFavorite(picked.streamId, picked.type)
+                                        withContext(Dispatchers.Main) {
+                                            host.onFavoriteToggled(picked, nowFav)
+                                            AppToast.show(activity, if (nowFav) "★ Adicionado aos Favoritos" else "Removido dos Favoritos", longDuration = false)
+                                        }
+                                    }
+                                    1 -> activity.lifecycleScope.launch(Dispatchers.IO) {
+                                        dbProvider().setStreamHidden(picked.streamId, picked.type, true)
+                                        withContext(Dispatchers.Main) {
+                                            AppToast.show(activity, "Canal '${picked.name}' removido. (Restaure em ⚙ Config)", longDuration = false)
+                                            host.onResetStreams(null)
+                                            val curCat = sideGuideCats.getOrNull(sideGuideCatIndex)
+                                            if (curCat != null) {
+                                                loadMiniSideGuideCategory(curCat.id, curCat.name, debounceMs = 0L, focusChannels = true)
+                                            }
+                                        }
+                                    }
+                                }
                             }
-                        }
+                            .setNegativeButton("Cancelar", null)
+                            .show()
                     }
                 )
                 miniSideGuideAdapter = created
@@ -1536,7 +1595,8 @@ class LivePreviewController(
     private class SideGuideCategoryAdapter(
         private var items: List<CategoryItem>,
         private var selectedIndex: Int,
-        private val onSelect: (Int, CategoryItem) -> Unit
+        private val onSelect: (Int, CategoryItem) -> Unit,
+        private val onLongClick: (CategoryItem) -> Unit = {}
     ) : androidx.recyclerview.widget.RecyclerView.Adapter<SideGuideCategoryAdapter.VH>() {
 
         class VH(val tv: TextView) : androidx.recyclerview.widget.RecyclerView.ViewHolder(tv)
@@ -1606,6 +1666,13 @@ class LivePreviewController(
             holder.tv.setOnClickListener {
                 val pos = holder.bindingAdapterPosition
                 if (pos in items.indices) onSelect(pos, items[pos])
+            }
+            holder.tv.setOnLongClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos in items.indices) {
+                    onLongClick(items[pos])
+                    true
+                } else false
             }
         }
     }

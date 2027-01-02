@@ -15,7 +15,7 @@ import org.json.JSONObject
 class IptvDatabase(
     context: Context,
     val profileId: String = PrefsManager.DEFAULT_PROFILE_ID
-) : SQLiteOpenHelper(context, dbNameForProfile(profileId), null, 7) {
+) : SQLiteOpenHelper(context, dbNameForProfile(profileId), null, 8) {
 
     override fun onConfigure(db: SQLiteDatabase) {
         super.onConfigure(db)
@@ -68,6 +68,7 @@ class IptvDatabase(
         createV3Tables(db)
         createV4Tables(db)
         createV7Tables(db)
+        createV8Tables(db)
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -86,6 +87,21 @@ class IptvDatabase(
         if (oldVersion < 7) {
             upgradeToV7(db)
         }
+        if (oldVersion < 8) {
+            createV8Tables(db)
+        }
+    }
+
+    private fun createV8Tables(db: SQLiteDatabase) {
+        db.execSQL(
+            """
+            CREATE TABLE IF NOT EXISTS hidden_streams (
+                stream_id TEXT NOT NULL,
+                type TEXT NOT NULL,
+                PRIMARY KEY (stream_id, type)
+            )
+            """.trimIndent()
+        )
     }
 
     private fun upgradeToV7(db: SQLiteDatabase) {
@@ -429,7 +445,8 @@ class IptvDatabase(
             FROM streams s
             LEFT JOIN favorites f ON s.stream_id = f.stream_id AND s.type = f.type
             LEFT JOIN parental_blocked pb ON s.category_id = pb.category_id AND s.type = pb.type
-            $where
+            LEFT JOIN hidden_streams hs ON s.stream_id = hs.stream_id AND s.type = hs.type
+            $where AND hs.stream_id IS NULL
             ${if (sortAlphabetical) "ORDER BY s.name COLLATE NOCASE ASC" else "ORDER BY s.rowid ASC"}
             $limitClause
         """.trimIndent()
@@ -935,6 +952,24 @@ class IptvDatabase(
 
     fun unhideAllCategories(): Int {
         return writableDatabase.delete("hidden_categories", null, null)
+    }
+
+    // --- Hidden Streams (Channels / VOD / Series) ---
+    fun setStreamHidden(streamId: String, type: String, hidden: Boolean) {
+        val db = writableDatabase
+        if (hidden) {
+            val cv = ContentValues().apply {
+                put("stream_id", streamId)
+                put("type", type)
+            }
+            db.insertWithOnConflict("hidden_streams", null, cv, SQLiteDatabase.CONFLICT_IGNORE)
+        } else {
+            db.delete("hidden_streams", "stream_id = ? AND type = ?", arrayOf(streamId, type))
+        }
+    }
+
+    fun unhideAllStreams(): Int {
+        return writableDatabase.delete("hidden_streams", null, null)
     }
 
     // --- Pinned Categories ---

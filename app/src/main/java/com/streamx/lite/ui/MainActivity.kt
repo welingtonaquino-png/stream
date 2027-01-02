@@ -222,6 +222,8 @@ class MainActivity : AppCompatActivity() {
 
                 override fun findGuidePositionByStreamId(streamId: String): Int =
                     channelGuideAdapter.findPositionByStreamId(streamId)
+
+                override fun onReloadCategoriesAndStreams() = loadCategoriesAndResetStreams()
             }
         )
 
@@ -454,40 +456,7 @@ class MainActivity : AppCompatActivity() {
     private fun setupLists() {
         categoryAdapter = CategoryAdapter(
             onSelect = { cat -> selectCategory(cat) },
-            onLongClick = { cat ->
-                if (cat.id != "ALL") {
-                    val pinLabel = if (cat.isPinned) "Desafixar do topo" else "Fixar no topo 📌"
-                    val actions = arrayOf(pinLabel, "Ocultar categoria")
-                    AlertDialog.Builder(this)
-                        .setTitle(cat.name)
-                        .setItems(actions) { _, which ->
-                            when (which) {
-                                0 -> {
-                                    val nextPin = !cat.isPinned
-                                    lifecycleScope.launch(Dispatchers.IO) {
-                                        db.setCategoryPinned(cat.id, cat.type, nextPin)
-                                        withContext(Dispatchers.Main) {
-                                            val msg = if (nextPin) "'${cat.name}' fixada no topo." else "'${cat.name}' desafixada."
-                                            AppToast.show(this@MainActivity, msg, longDuration = false)
-                                            loadCategoriesAndResetStreams()
-                                        }
-                                    }
-                                }
-                                1 -> {
-                                    lifecycleScope.launch(Dispatchers.IO) {
-                                        db.setCategoryHidden(cat.id, cat.type, true)
-                                        withContext(Dispatchers.Main) {
-                                            AppToast.show(this@MainActivity, "'${cat.name}' ocultada.", longDuration = false)
-                                            loadCategoriesAndResetStreams()
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        .setNegativeButton("Cancelar", null)
-                        .show()
-                }
-            }
+            onLongClick = { cat -> showCategoryOptionsDialog(cat) }
         )
         binding.rvCategories.layoutManager = createTvLinearLayoutManager(triggerPaging = false)
         binding.rvCategories.setHasFixedSize(true)
@@ -564,7 +533,8 @@ class MainActivity : AppCompatActivity() {
                         TvLauncherChannelHelper.syncAsync(applicationContext)
                     }
                 }
-            }
+            },
+            onLongClickChannel = { item, pos -> showChannelOptionsDialog(item, pos) }
         )
 
         timelineEpgAdapter = TimelineEpgAdapter(
@@ -729,7 +699,7 @@ class MainActivity : AppCompatActivity() {
         binding.tvFooterHints.text = when {
             vm.guideMode -> "OK: Assistir / Tela Cheia   •   ▲▼: Canais   •   Segurar OK: Lembrete / Replay ↺   •   ⚙ Config"
             gridMode -> "OK: Detalhes / Assistir   •   ▲▼◀▶: Navegar   •   ★: Favoritar   •   ⚙ Config"
-            uniTvLiveSplit -> "OK 1x: Prévia Grande   •   OK 2x: Tela Cheia   •   ▲▼: Canais   •   ◀▶ Topo: Categorias   •   ⚙ Config"
+            uniTvLiveSplit -> "OK: Assistir / Tela Cheia   •   Segurar OK: Remover Canal / Categoria   •   Menu: Opções   •   ⚙ Config"
             else -> "OK: Prévia / Tela Cheia   •   ▲▼: Canais   •   ◀: Categorias   •   Segurar OK: Fixar Categoria"
         }
 
@@ -1215,6 +1185,15 @@ class MainActivity : AppCompatActivity() {
         binding.tvUniTvListTitle.setOnClickListener {
             binding.btnMobileCategory.performClick()
         }
+        binding.tvUniTvListTitle.setOnLongClickListener {
+            val currentCat = vm.currentCategories.firstOrNull { it.id == vm.selectedCategoryId }
+            if (currentCat != null && currentCat.id != "ALL") {
+                showCategoryOptionsDialog(currentCat)
+            } else {
+                showBulkRemoveCategoriesDialog()
+            }
+            true
+        }
         binding.btnUniTvCatPrev.setOnClickListener { cycleUniTvCategory(-1) }
         binding.btnUniTvCatNext.setOnClickListener { cycleUniTvCategory(+1) }
         binding.btnMobileCategory.setOnClickListener {
@@ -1228,6 +1207,9 @@ class MainActivity : AppCompatActivity() {
                 .setTitle("Selecionar Categoria")
                 .setItems(names) { _, which ->
                     vm.currentCategories.getOrNull(which)?.let { selectCategory(it) }
+                }
+                .setNeutralButton("🗑 Remover categorias") { _, _ ->
+                    showBulkRemoveCategoriesDialog()
                 }
                 .setNegativeButton("Fechar", null)
                 .show()
@@ -1379,6 +1361,116 @@ class MainActivity : AppCompatActivity() {
         AppToast.show(this, "Filtro: ${qualityFilterShortLabel(mode)}", longDuration = false)
         MotionUtils.fadeInSoft(binding.rvStreams, 160L, fromAlpha = 0.25f)
         resetAndLoadStreams()
+    }
+
+    private fun showCategoryOptionsDialog(cat: CategoryItem) {
+        if (cat.id == "ALL") {
+            showBulkRemoveCategoriesDialog()
+            return
+        }
+        val pinLabel = if (cat.isPinned) "Desafixar do topo" else "Fixar no topo 📌"
+        val actions = arrayOf(pinLabel, "🗑 Remover / Ocultar categoria", "📋 Remover várias categorias...")
+        AlertDialog.Builder(this)
+            .setTitle(cat.name)
+            .setItems(actions) { _, which ->
+                when (which) {
+                    0 -> {
+                        val nextPin = !cat.isPinned
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            db.setCategoryPinned(cat.id, cat.type, nextPin)
+                            withContext(Dispatchers.Main) {
+                                val msg = if (nextPin) "'${cat.name}' fixada no topo." else "'${cat.name}' desafixada."
+                                AppToast.show(this@MainActivity, msg, longDuration = false)
+                                loadCategoriesAndResetStreams()
+                            }
+                        }
+                    }
+                    1 -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            db.setCategoryHidden(cat.id, cat.type, true)
+                            withContext(Dispatchers.Main) {
+                                AppToast.show(this@MainActivity, "'${cat.name}' removida. (Restaure em ⚙ Config)", longDuration = false)
+                                loadCategoriesAndResetStreams()
+                            }
+                        }
+                    }
+                    2 -> showBulkRemoveCategoriesDialog()
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showBulkRemoveCategoriesDialog() {
+        val removable = vm.currentCategories.filter { it.id != "ALL" }
+        if (removable.isEmpty()) {
+            AppToast.show(this, "Nenhuma categoria disponível para remover.", longDuration = false)
+            return
+        }
+        val labels = removable.map { CategoryAdapter.cleanCategoryDisplayName(it.name) }.toTypedArray()
+        val checked = BooleanArray(removable.size) { false }
+        AlertDialog.Builder(this)
+            .setTitle("Remover Categorias")
+            .setMultiChoiceItems(labels, checked) { _, which, isChecked ->
+                checked[which] = isChecked
+            }
+            .setPositiveButton("Remover selecionadas") { _, _ ->
+                val toHide = removable.filterIndexed { idx, _ -> checked[idx] }
+                if (toHide.isEmpty()) return@setPositiveButton
+                lifecycleScope.launch(Dispatchers.IO) {
+                    for (cat in toHide) {
+                        db.setCategoryHidden(cat.id, cat.type, true)
+                    }
+                    withContext(Dispatchers.Main) {
+                        AppToast.show(this@MainActivity, "${toHide.size} categoria(s) removida(s). (Restaure em ⚙ Config)", longDuration = false)
+                        loadCategoriesAndResetStreams()
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
+    }
+
+    private fun showChannelOptionsDialog(item: StreamItem, pos: Int) {
+        val favLabel = if (item.isFavorite) "☆ Remover dos Favoritos" else "★ Adicionar aos Favoritos"
+        val actions = if (item.type == StreamType.LIVE) {
+            arrayOf(favLabel, "📺 Programação 24h (EPG)", "🗑 Remover / Ocultar canal")
+        } else {
+            arrayOf(favLabel, "🗑 Remover / Ocultar item")
+        }
+        AlertDialog.Builder(this)
+            .setTitle(item.name)
+            .setItems(actions) { _, which ->
+                when {
+                    which == 0 -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            val nowFav = db.toggleFavorite(item.streamId, item.type)
+                            withContext(Dispatchers.Main) {
+                                channelGuideAdapter.updateFavoriteAt(pos, nowFav)
+                                if (liveController.previewChannel?.streamId == item.streamId) {
+                                    liveController.previewChannel = liveController.previewChannel?.copy(isFavorite = nowFav)
+                                    binding.btnPreviewFav.text = if (nowFav) "★" else "☆"
+                                }
+                                TvLauncherChannelHelper.syncAsync(applicationContext)
+                            }
+                        }
+                    }
+                    item.type == StreamType.LIVE && which == 1 -> {
+                        dialogsController.showFullDayEpgDialog(item)
+                    }
+                    else -> {
+                        lifecycleScope.launch(Dispatchers.IO) {
+                            db.setStreamHidden(item.streamId, item.type, true)
+                            withContext(Dispatchers.Main) {
+                                channelGuideAdapter.removeAt(pos)
+                                AppToast.show(this@MainActivity, "Canal '${item.name}' removido. (Restaure em ⚙ Config)", longDuration = false)
+                            }
+                        }
+                    }
+                }
+            }
+            .setNegativeButton("Cancelar", null)
+            .show()
     }
 
     private fun showLiveQualityFilterDialog() {
