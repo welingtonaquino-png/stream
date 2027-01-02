@@ -22,8 +22,8 @@ object ThemeUtils {
         THEME_AMOLED -> "AMOLED Preto Puro"
         THEME_CINEMA -> "Cinema Vermelho"
         THEME_CINEMA_DARK -> "Cinema Dark (Grafite)"
-        THEME_UNITV -> "UniTV Oficial (Vermelho)"
-        else -> "Azul Sky (Padrão)"
+        THEME_UNITV -> "UniTV Oficial (Padrão)"
+        else -> "Azul Sky"
     }
 
     fun fontScaleName(mode: Int): String = when (mode) {

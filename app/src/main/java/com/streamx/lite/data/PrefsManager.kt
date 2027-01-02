@@ -406,16 +406,40 @@ class PrefsManager(context: Context) {
         prefs.edit().putBoolean("sw_video_decoder", enabled).apply()
     }
 
-    // Visual theme: 0 = Azul Sky (padrao), 1 = AMOLED Preto Puro, 2 = Cinema Vermelho, 3 = Cinema Dark, 4 = UniTV Laranja
-    fun getAppTheme(): Int = prefs.getInt("app_theme", 0).coerceIn(0, 4)
+    // Visual theme: 0 = Azul Sky, 1 = AMOLED Preto Puro, 2 = Cinema Vermelho, 3 = Cinema Dark, 4 = UniTV Oficial (padrao)
+    fun getAppTheme(): Int {
+        if (!prefs.getBoolean("unitv_default_v599_theme", false)) {
+            prefs.edit()
+                .putBoolean("unitv_default_v599_theme", true)
+                .putInt("app_theme", 4)
+                .apply()
+            return 4
+        }
+        return prefs.getInt("app_theme", 4).coerceIn(0, 4)
+    }
     fun setAppTheme(theme: Int) {
-        prefs.edit().putInt("app_theme", theme.coerceIn(0, 4)).apply()
+        prefs.edit()
+            .putBoolean("unitv_default_v599_theme", true)
+            .putInt("app_theme", theme.coerceIn(0, 4))
+            .apply()
     }
 
-    // Interface layout style: 0 = Classico (Barra Superior), 1 = UniTV (Menu Lateral)
-    fun getUiLayoutMode(): Int = prefs.getInt("ui_layout_mode", 0).coerceIn(0, 1)
+    // Interface layout style: 0 = Classico (SKY), 1 = UniTV Oficial (padrao)
+    fun getUiLayoutMode(): Int {
+        if (!prefs.getBoolean("unitv_default_v599_layout", false)) {
+            prefs.edit()
+                .putBoolean("unitv_default_v599_layout", true)
+                .putInt("ui_layout_mode", 1)
+                .apply()
+            return 1
+        }
+        return prefs.getInt("ui_layout_mode", 1).coerceIn(0, 1)
+    }
     fun setUiLayoutMode(mode: Int) {
-        prefs.edit().putInt("ui_layout_mode", mode.coerceIn(0, 1)).apply()
+        prefs.edit()
+            .putBoolean("unitv_default_v599_layout", true)
+            .putInt("ui_layout_mode", mode.coerceIn(0, 1))
+            .apply()
     }
 
     // UI Font scale: 0 = Normal (1.0f), 1 = Grande (1.15f), 2 = Extra Grande (1.30f)

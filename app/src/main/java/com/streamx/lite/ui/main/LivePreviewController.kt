@@ -91,6 +91,10 @@ class LivePreviewController(
     private var previewTriedFallback = false
     private var previewReconnectAttempts = 0
     private var previewReconnectJob: Job? = null
+    private var previewFreezeWatchdogJob: Job? = null
+    @Volatile private var previewLastProgressMs = 0L
+    @Volatile private var previewLastMediaTimeMs = -1L
+    @Volatile private var previewStartedOnce = false
     private var fsOsdOpenedAtMs = 0L
     var fsExitedAtMs: Long = 0L
     private var suppressNextCenterUp = false
@@ -115,6 +119,7 @@ class LivePreviewController(
         val vlc = miniLibVlc
         if (previewChannel?.streamId == streamId && mp != null && vlc != null) {
             previewReconnectJob?.cancel()
+            previewFreezeWatchdogJob?.cancel()
             try {
                 mp.setEventListener(null)
             } catch (_: Throwable) {
@@ -191,8 +196,12 @@ class LivePreviewController(
         if (item.type == StreamType.LIVE) prefs.recordLiveChannel(item.streamId)
         binding.tvMiniHint.visibility = View.GONE
         previewReconnectJob?.cancel()
+        previewFreezeWatchdogJob?.cancel()
         previewTriedFallback = false
         previewReconnectAttempts = 0
+        previewStartedOnce = false
+        previewLastMediaTimeMs = -1L
+        previewLastProgressMs = SystemClock.elapsedRealtime()
 
         val app = activity.application as StreamXApp
         val creds = credsProvider()
@@ -208,6 +217,8 @@ class LivePreviewController(
         }
 
         fun startUrl(u: String) {
+            previewLastProgressMs = SystemClock.elapsedRealtime()
+            previewLastMediaTimeMs = -1L
             mp.stop()
             val m = Media(vlc, Uri.parse(u)).apply {
                 setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
@@ -241,9 +252,23 @@ class LivePreviewController(
 
         mp.setEventListener { ev ->
             when (ev.type) {
+                VlcMediaPlayer.Event.TimeChanged -> {
+                    val t = ev.timeChanged
+                    if (t > 0L && t != previewLastMediaTimeMs) {
+                        previewLastMediaTimeMs = t
+                        previewLastProgressMs = SystemClock.elapsedRealtime()
+                    }
+                }
+                VlcMediaPlayer.Event.Buffering -> {
+                    if (ev.buffering >= 99f) {
+                        previewLastProgressMs = SystemClock.elapsedRealtime()
+                    }
+                }
                 VlcMediaPlayer.Event.Playing -> activity.runOnUiThread {
                     if (miniPlayer !== mp) return@runOnUiThread
                     previewReconnectAttempts = 0
+                    previewStartedOnce = true
+                    previewLastProgressMs = SystemClock.elapsedRealtime()
                     binding.tvMiniHint.visibility = View.GONE
                     applyMiniPreferredAudio()
                     val vw = binding.miniPlayerView.width
@@ -290,10 +315,62 @@ class LivePreviewController(
             }
         }
         startUrl(primaryUrl)
+
+        previewFreezeWatchdogJob?.cancel()
+        previewFreezeWatchdogJob = activity.lifecycleScope.launch {
+            val activeStallLimitMs = (cacheMs.toLong() + 4500L).coerceIn(6500L, 14500L)
+            val initialStallLimitMs = (cacheMs.toLong() + 9000L).coerceIn(11000L, 20000L)
+            while (true) {
+                delay(2000L)
+                if (miniPlayer !== mp || previewChannel?.streamId != item.streamId) return@launch
+                if (previewReconnectJob?.isActive == true) continue
+                val now = SystemClock.elapsedRealtime()
+                val polledTime = try { mp.time } catch (_: Throwable) { -1L }
+                if (polledTime > 0L && polledTime != previewLastMediaTimeMs) {
+                    previewLastMediaTimeMs = polledTime
+                    previewLastProgressMs = now
+                    continue
+                }
+                val limit = if (previewStartedOnce) activeStallLimitMs else initialStallLimitMs
+                if (now - previewLastProgressMs >= limit) {
+                    val maxAttempts = ReconnectPolicy.maxAttempts(isLive = true)
+                    if (previewReconnectAttempts < maxAttempts) {
+                        val firstStall = previewReconnectAttempts == 0
+                        previewReconnectAttempts++
+                        val targetUrl = if (firstStall) {
+                            // Fresh socket on same URL first (same effect as switching channel & back)
+                            primaryUrl
+                        } else {
+                            previewTriedFallback = ReconnectPolicy.shouldUseFallbackForAttempt(
+                                attemptOneBased = previewReconnectAttempts,
+                                hasFallbackUrl = fallbackUrl.isNotBlank() && fallbackUrl != primaryUrl,
+                                currentlyUsingFallback = previewTriedFallback
+                            )
+                            if (previewTriedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
+                        }
+                        previewStartedOnce = false
+                        previewLastProgressMs = SystemClock.elapsedRealtime()
+                        previewLastMediaTimeMs = -1L
+                        if (isInstantFullscreen) {
+                            AppToast.show(
+                                activity,
+                                "🔄 Canal travou — reconectando automaticamente...",
+                                longDuration = false
+                            )
+                        }
+                        startUrl(targetUrl)
+                    } else {
+                        previewLastProgressMs = now
+                    }
+                }
+            }
+        }
     }
 
     fun releaseMiniPlayer() {
         clearSurfaceResync()
+        previewFreezeWatchdogJob?.cancel()
+        previewFreezeWatchdogJob = null
         previewReconnectJob?.cancel()
         previewReconnectJob = null
         miniPlayer?.let { mp ->
@@ -320,6 +397,7 @@ class LivePreviewController(
         sideGuideLoadJob?.cancel()
         fsOsdHideJob?.cancel()
         fsZapJob?.cancel()
+        previewFreezeWatchdogJob?.cancel()
         previewReconnectJob?.cancel()
         miniSideGuideAdapter?.cancelPendingLoads()
     }
