@@ -875,11 +875,17 @@ class MainActivity : AppCompatActivity() {
         binding.tvFsChannelNum.setTextColor(accent)
 
         binding.tvTimelineNowPill.background = ThemeUtils.makePillDrawable(this, ThemeUtils.accentFillColor(this), accent, 6f)
-        binding.etSearch.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
-        binding.btnMobileCategory.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+        binding.etSearch.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnMobileCategory.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
         ThemeUtils.styleAccentButton(this, binding.btnPreviewFullscreen)
-        binding.btnPreviewEpg24h.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
-        binding.btnPreviewFav.background = ThemeUtils.makePillDrawable(this, surface, border, 8f)
+        binding.btnPreviewEpg24h.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnPreviewFav.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnSettings.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnSort.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnQualityFilter.background = ThemeUtils.makeFocusableButtonBackground(this, isAccent = false, radiusDp = 8f)
+        binding.btnUniTvCatPrev.background = ThemeUtils.makeTabBackground(this, 6f)
+        binding.tvUniTvListTitle.background = ThemeUtils.makeTabBackground(this, 6f)
+        binding.btnUniTvCatNext.background = ThemeUtils.makeTabBackground(this, 6f)
 
         ThemeUtils.tintProgressBar(this, binding.progressPreviewEpg)
         ThemeUtils.tintProgressBar(this, binding.progressFsEpg)
@@ -1165,6 +1171,40 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        val focusPopViews = listOf(
+            binding.btnPreviewFullscreen,
+            binding.btnPreviewEpg24h,
+            binding.btnPreviewFav,
+            binding.btnSettings,
+            binding.btnSort,
+            binding.btnUniTvCatPrev,
+            binding.tvUniTvListTitle,
+            binding.btnUniTvCatNext
+        )
+        for (v in focusPopViews) {
+            v.setOnFocusChangeListener { view, hasFocus ->
+                val sc = if (hasFocus) 1.06f else 1.0f
+                view.animate().scaleX(sc).scaleY(sc).setDuration(110L).start()
+                view.elevation = if (hasFocus) 8f else 0f
+            }
+        }
+        binding.miniPlayerContainer.setOnFocusChangeListener { view, hasFocus ->
+            if (liveController.isInstantFullscreen) return@setOnFocusChangeListener
+            if (hasFocus) {
+                val d = resources.displayMetrics.density
+                val ring = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.RECTANGLE
+                    cornerRadius = 8f * d
+                    setColor(android.graphics.Color.BLACK)
+                    setStroke((3f * d).toInt().coerceAtLeast(3), ThemeUtils.accentColor(this@MainActivity))
+                }
+                view.background = ring
+                view.setPadding((3 * d).toInt(), (3 * d).toInt(), (3 * d).toInt(), (3 * d).toInt())
+            } else {
+                view.setBackgroundResource(R.drawable.bg_mini_player_frame)
+                view.setPadding(0, 0, 0, 0)
+            }
+        }
         binding.tvMiniFsIcon.setOnClickListener {
             val ch = liveController.previewChannel ?: liveController.focusedChannel
             if (ch != null && ch.type == StreamType.LIVE) {

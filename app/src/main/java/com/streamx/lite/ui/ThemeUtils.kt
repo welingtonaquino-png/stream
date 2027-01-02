@@ -129,8 +129,8 @@ object ThemeUtils {
         val focused = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
             cornerRadius = r
-            setColor(surface)
-            setStroke((2f * d).toInt().coerceAtLeast(2), accent)
+            setColor(accent)
+            setStroke((2.5f * d).toInt().coerceAtLeast(2), Color.WHITE)
         }
         val normal = GradientDrawable().apply {
             shape = GradientDrawable.RECTANGLE
@@ -180,10 +180,45 @@ object ThemeUtils {
         bar.progressBackgroundTintList = ColorStateList.valueOf(surfaceColor(context))
     }
 
-    fun styleAccentButton(context: Context, view: View) {
+    fun makeFocusableButtonBackground(
+        context: Context,
+        isAccent: Boolean = false,
+        radiusDp: Float = 8f
+    ): StateListDrawable {
+        val d = context.resources.displayMetrics.density
+        val r = radiusDp * d
         val accent = accentColor(context)
         val fill = accentFillColor(context)
-        view.background = makePillDrawable(context, fill, accent, 8f)
+        val surface = surfaceColor(context)
+        val border = borderColor(context)
+
+        val focused = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(accent)
+            setStroke((2.5f * d).toInt().coerceAtLeast(3), Color.WHITE)
+        }
+        val pressed = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(fill)
+            setStroke((2f * d).toInt().coerceAtLeast(2), Color.WHITE)
+        }
+        val normal = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = r
+            setColor(if (isAccent) fill else surface)
+            setStroke((1f * d).toInt().coerceAtLeast(1), if (isAccent) accent else border)
+        }
+        return StateListDrawable().apply {
+            addState(intArrayOf(android.R.attr.state_focused), focused)
+            addState(intArrayOf(android.R.attr.state_pressed), pressed)
+            addState(intArrayOf(), normal)
+        }
+    }
+
+    fun styleAccentButton(context: Context, view: View) {
+        view.background = makeFocusableButtonBackground(context, isAccent = true, radiusDp = 8f)
         if (view is TextView) {
             view.setTextColor(Color.WHITE)
         }

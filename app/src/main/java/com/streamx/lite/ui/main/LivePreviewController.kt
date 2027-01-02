@@ -617,6 +617,7 @@ class LivePreviewController(
             if (this is LinearLayout.LayoutParams) weight = 0f
         }
         binding.miniPlayerContainer.setBackgroundColor(Color.BLACK)
+        binding.miniPlayerContainer.setPadding(0, 0, 0, 0)
         binding.miniPlayerContainer.clipToOutline = false
         binding.miniPlayerContainer.keepScreenOn = true
 
