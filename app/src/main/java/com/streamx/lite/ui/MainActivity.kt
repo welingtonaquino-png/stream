@@ -746,7 +746,7 @@ class MainActivity : AppCompatActivity() {
             val infoLp = binding.previewInfoContainer.layoutParams as? android.widget.LinearLayout.LayoutParams
             if (uniTvLiveSplit) {
                 streamsLp?.let {
-                    it.width = (340 * dp).toInt()
+                    it.width = (370 * dp).toInt()
                     it.weight = 0f
                     binding.streamsContainer.layoutParams = it
                 }

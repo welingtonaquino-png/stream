@@ -525,7 +525,9 @@ class ChannelGuideAdapter(
         }
 
         MotionUtils.resetTransforms(holder.binding.root)
+        holder.binding.tvName.isSelected = holder.binding.root.hasFocus()
         holder.binding.root.setOnFocusChangeListener { v, hasFocus ->
+            holder.binding.tvName.isSelected = hasFocus
             MotionUtils.animateFocusShift(v, hasFocus, shiftDp = 4f)
             if (hasFocus) {
                 onFocusChannel(item, repo.getCachedEpg(item.streamId, item.name))
