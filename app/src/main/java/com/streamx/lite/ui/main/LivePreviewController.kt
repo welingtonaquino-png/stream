@@ -287,21 +287,22 @@ class LivePreviewController(
                     if (miniPlayer !== mp) return@runOnUiThread
                     val maxAttempts = ReconnectPolicy.maxAttempts(isLive = true)
                     if (previewReconnectAttempts < maxAttempts) {
+                        val firstDrop = previewReconnectAttempts == 0
                         previewReconnectAttempts++
-                        previewTriedFallback = ReconnectPolicy.shouldUseFallbackForAttempt(
-                            attemptOneBased = previewReconnectAttempts,
-                            hasFallbackUrl = fallbackUrl.isNotBlank() && fallbackUrl != primaryUrl,
-                            currentlyUsingFallback = previewTriedFallback
-                        )
-                        val targetUrl = if (previewTriedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
-                        val delayMs = if (previewReconnectAttempts == 1) 600L else ReconnectPolicy.computeBackoffMs(previewReconnectAttempts, true)
-                        if (isInstantFullscreen) {
-                            AppToast.show(
-                                activity,
-                                "🔄 Reconectando sinal ($previewReconnectAttempts/$maxAttempts)...",
-                                longDuration = false
+                        val targetUrl = if (firstDrop) {
+                            primaryUrl
+                        } else {
+                            previewTriedFallback = ReconnectPolicy.shouldUseFallbackForAttempt(
+                                attemptOneBased = previewReconnectAttempts,
+                                hasFallbackUrl = fallbackUrl.isNotBlank() && fallbackUrl != primaryUrl,
+                                currentlyUsingFallback = previewTriedFallback
                             )
+                            if (previewTriedFallback && fallbackUrl.isNotBlank()) fallbackUrl else primaryUrl
                         }
+                        val delayMs = if (firstDrop) 250L else 1200L
+                        previewStartedOnce = false
+                        previewLastProgressMs = SystemClock.elapsedRealtime()
+                        previewLastMediaTimeMs = -1L
                         previewReconnectJob?.cancel()
                         previewReconnectJob = activity.lifecycleScope.launch {
                             delay(delayMs)

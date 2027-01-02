@@ -2140,26 +2140,23 @@ class PlayerActivity : AppCompatActivity() {
     private fun handleLiveDropOrError(reason: String = "Sinal instável") {
         val maxAttempts = com.streamx.lite.player.ReconnectPolicy.maxAttempts(isLive = true)
         if (reconnectAttempts < maxAttempts) {
+            val firstDrop = reconnectAttempts == 0
             reconnectAttempts++
-            val useFallback = com.streamx.lite.player.ReconnectPolicy.shouldUseFallbackForAttempt(
-                attemptOneBased = reconnectAttempts,
-                hasFallbackUrl = fallbackUrl.isNotBlank(),
-                currentlyUsingFallback = triedFallback
-            )
-            triedFallback = useFallback
-            val protoTag = if (isCurrentlyUsingHls()) "HLS" else "TS"
-            val backoffMs = if (reconnectAttempts == 1 && fallbackUrl.isNotBlank()) {
-                600L
+            if (firstDrop) {
+                triedFallback = false
             } else {
-                com.streamx.lite.player.ReconnectPolicy.computeBackoffMs(reconnectAttempts, isLive = true)
+                triedFallback = com.streamx.lite.player.ReconnectPolicy.shouldUseFallbackForAttempt(
+                    attemptOneBased = reconnectAttempts,
+                    hasFallbackUrl = fallbackUrl.isNotBlank(),
+                    currentlyUsingFallback = triedFallback
+                )
             }
-            val sec = (backoffMs / 1000L).coerceAtLeast(1L)
-            binding.tvReconnectStatus.text = "🔄 $reason • Reconectando ($protoTag) $reconnectAttempts/$maxAttempts (${sec}s)..."
+            val delayMs = if (firstDrop) 250L else 1200L
+            binding.tvReconnectStatus.text = "🔄 Reconectando..."
             binding.tvReconnectStatus.visibility = View.VISIBLE
             reconnectJob?.cancel()
             reconnectJob = lifecycleScope.launch {
-                delay(backoffMs)
-                binding.tvReconnectStatus.text = "🔄 Reconectando ($protoTag) $reconnectAttempts/$maxAttempts..."
+                delay(delayMs)
                 playUrlInVlc(activeUrl())
             }
         } else {
