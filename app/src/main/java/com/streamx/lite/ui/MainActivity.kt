@@ -78,6 +78,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var timelineEpgAdapter: TimelineEpgAdapter
 
     private var lastBackPressMs = 0L
+    private var lastFocusBeforeMenu: View? = null
     private var searchJob: Job? = null
     private var suggestionJob: Job? = null
     private var suppressSuggestionsOnce = false
@@ -1267,10 +1268,11 @@ class MainActivity : AppCompatActivity() {
         binding.btnCloseMainMenu.setOnClickListener { closeMainMenuDrawer() }
         binding.menuItemTheme.setOnClickListener {
             val next = when (prefs.getAppTheme()) {
+                ThemeUtils.THEME_UNITV -> ThemeUtils.THEME_SKY
                 ThemeUtils.THEME_SKY -> ThemeUtils.THEME_CINEMA_DARK
                 ThemeUtils.THEME_CINEMA_DARK -> ThemeUtils.THEME_AMOLED
                 ThemeUtils.THEME_AMOLED -> ThemeUtils.THEME_CINEMA
-                else -> ThemeUtils.THEME_SKY
+                else -> ThemeUtils.THEME_UNITV
             }
             prefs.setAppTheme(next)
             applyCurrentThemeVisuals()
@@ -1414,6 +1416,7 @@ class MainActivity : AppCompatActivity() {
         if (binding.mainMenuDrawerPanel.visibility == View.VISIBLE) {
             closeMainMenuDrawer()
         } else {
+            lastFocusBeforeMenu = currentFocus
             refreshMainMenuDrawerLabels()
             MotionUtils.slideInFromRight(binding.mainMenuDrawerPanel)
             binding.menuItemTheme.post { binding.menuItemTheme.requestFocus() }
@@ -1421,8 +1424,14 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun closeMainMenuDrawer() {
+        val targetFocus = lastFocusBeforeMenu
+        lastFocusBeforeMenu = null
         MotionUtils.slideOutToRight(binding.mainMenuDrawerPanel) {
-            binding.btnSettings.requestFocus()
+            if (targetFocus != null && targetFocus.isAttachedToWindow && targetFocus.visibility == View.VISIBLE && targetFocus.isFocusable) {
+                targetFocus.requestFocus()
+            } else {
+                binding.btnSettings.requestFocus()
+            }
         }
     }
 
@@ -1684,9 +1693,24 @@ class MainActivity : AppCompatActivity() {
 
     private fun dpToPx(dp: Int): Int = (dp * resources.displayMetrics.density).toInt()
 
+    private fun isHomeMenuKey(keyCode: Int): Boolean = when (keyCode) {
+        KeyEvent.KEYCODE_MENU,
+        KeyEvent.KEYCODE_SETTINGS,
+        KeyEvent.KEYCODE_BOOKMARK,
+        KeyEvent.KEYCODE_TV_CONTENTS_MENU,
+        KeyEvent.KEYCODE_TV_MEDIA_CONTEXT_MENU -> true
+        else -> false
+    }
+
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (VolumeHudHelper.handleKeyEvent(this, event)) return true
         if (liveController.handleFullscreenKeyEvent(event)) return true
+        if (!liveController.isInstantFullscreen && isHomeMenuKey(event.keyCode)) {
+            if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
+                showQuickMainMenuDialog()
+            }
+            return true
+        }
         return super.dispatchKeyEvent(event)
     }
 
