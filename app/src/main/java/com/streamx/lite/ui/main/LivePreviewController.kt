@@ -257,6 +257,8 @@ class LivePreviewController(
                     if (t > 0L && t != previewLastMediaTimeMs) {
                         previewLastMediaTimeMs = t
                         previewLastProgressMs = SystemClock.elapsedRealtime()
+                        previewStartedOnce = true
+                        previewReconnectAttempts = 0
                     }
                 }
                 VlcMediaPlayer.Event.Buffering -> {
@@ -266,8 +268,6 @@ class LivePreviewController(
                 }
                 VlcMediaPlayer.Event.Playing -> activity.runOnUiThread {
                     if (miniPlayer !== mp) return@runOnUiThread
-                    previewReconnectAttempts = 0
-                    previewStartedOnce = true
                     previewLastProgressMs = SystemClock.elapsedRealtime()
                     binding.tvMiniHint.visibility = View.GONE
                     applyMiniPreferredAudio()
@@ -318,10 +318,10 @@ class LivePreviewController(
 
         previewFreezeWatchdogJob?.cancel()
         previewFreezeWatchdogJob = activity.lifecycleScope.launch {
-            val activeStallLimitMs = (cacheMs.toLong() + 4500L).coerceIn(6500L, 14500L)
-            val initialStallLimitMs = (cacheMs.toLong() + 9000L).coerceIn(11000L, 20000L)
+            val activeStallLimitMs = 2000L
+            val initialStallLimitMs = (cacheMs.toLong() + 6500L).coerceIn(8500L, 18000L)
             while (true) {
-                delay(2000L)
+                delay(500L)
                 if (miniPlayer !== mp || previewChannel?.streamId != item.streamId) return@launch
                 if (previewReconnectJob?.isActive == true) continue
                 val now = SystemClock.elapsedRealtime()
@@ -329,6 +329,8 @@ class LivePreviewController(
                 if (polledTime > 0L && polledTime != previewLastMediaTimeMs) {
                     previewLastMediaTimeMs = polledTime
                     previewLastProgressMs = now
+                    previewStartedOnce = true
+                    previewReconnectAttempts = 0
                     continue
                 }
                 val limit = if (previewStartedOnce) activeStallLimitMs else initialStallLimitMs

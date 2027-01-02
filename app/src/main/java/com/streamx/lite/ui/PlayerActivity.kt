@@ -1853,8 +1853,10 @@ class PlayerActivity : AppCompatActivity() {
         lastObservedMediaTimeMs = -1L
         bufferingSinceMs = 0L
         freezeWatchdogJob = lifecycleScope.launch {
+            var liveStartedOnce = false
+            val pollIntervalMs = if (isLive) 500L else 3_000L
             while (isActive) {
-                delay(3_000L)
+                delay(pollIntervalMs)
                 if (vlcPlayer !== mp) return@launch
                 if (userPausedPlayback || userSeekingVod || reconnectJob?.isActive == true) {
                     lastVlcProgressMs = System.currentTimeMillis()
@@ -1867,16 +1869,22 @@ class PlayerActivity : AppCompatActivity() {
                     lastObservedMediaTimeMs = curMediaTime
                     lastVlcProgressMs = checkNow
                     bufferingSinceMs = 0L
+                    liveStartedOnce = true
                     continue
                 }
                 val effectiveCache = ((application as StreamXApp).getCacheMs(isLive) + sessionBufferBoostMs)
                     .coerceAtMost(if (isLive) 15000 else 20000)
+                val timeoutMs = if (isLive && liveStartedOnce) {
+                    2_000L
+                } else {
+                    com.streamx.lite.player.ReconnectPolicy.freezeTimeoutForCacheMs(effectiveCache)
+                }
                 val frozen = com.streamx.lite.player.ReconnectPolicy.isStreamFrozen(
                     isExpectedPlaying = !userPausedPlayback,
                     lastProgressAtMs = lastVlcProgressMs,
                     bufferingSinceMs = bufferingSinceMs,
                     nowMs = checkNow,
-                    freezeTimeoutMs = com.streamx.lite.player.ReconnectPolicy.freezeTimeoutForCacheMs(effectiveCache)
+                    freezeTimeoutMs = timeoutMs
                 )
                 if (frozen) {
                     lastVlcProgressMs = checkNow
