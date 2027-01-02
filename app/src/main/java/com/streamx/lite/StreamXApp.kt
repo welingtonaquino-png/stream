@@ -235,16 +235,18 @@ class StreamXApp : Application(), ImageLoaderFactory {
             "--live-caching=$cacheMs",
             "--file-caching=$cacheMs",
             "--http-reconnect",
-            "--http-continuous",
             "--prefetch-buffer-size=$prefetchKb",
             "--prefetch-read-size=65536",
             "--audio-language=$audioLangFlag",
             "--freetype-rel-fontsize=$subSize",
             "--freetype-color=$subColor",
-            "--freetype-outline-thickness=4",
-            "--drop-late-frames",
-            "--skip-frames"
+            "--freetype-outline-thickness=4"
         )
+        if (isLive) {
+            options.add("--http-continuous")
+            options.add("--drop-late-frames")
+            options.add("--skip-frames")
+        }
         if (subLangFlag.isNotBlank()) {
             options.add("--sub-language=$subLangFlag")
         }

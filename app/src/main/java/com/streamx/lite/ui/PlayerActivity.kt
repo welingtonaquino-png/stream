@@ -91,6 +91,10 @@ class PlayerActivity : AppCompatActivity() {
     private var triedFallback = false
     private var reconnectJob: Job? = null
     private var freezeWatchdogJob: Job? = null
+    private var blackScreenCheckJob: Job? = null
+    private var videoVoutCount: Int = 0
+    private var forceSoftwareForSession: Boolean = false
+    private var autoSwFallbackTried: Boolean = false
     private var zapTuneJob: Job? = null
     private var reconnectAttempts = 0
     @Volatile private var lastVlcProgressMs: Long = 0L
@@ -1444,6 +1448,10 @@ class PlayerActivity : AppCompatActivity() {
         lastVlcProgressMs = System.currentTimeMillis()
         bufferingSinceMs = 0L
         sessionBufferBoostMs = 0
+        videoVoutCount = 0
+        forceSoftwareForSession = false
+        autoSwFallbackTried = false
+        blackScreenCheckJob?.cancel()
         playbackStartedOnce = false
         rebufferTimestampsMs.clear()
         binding.tvReconnectStatus.setOnClickListener(null)
@@ -1899,6 +1907,14 @@ class PlayerActivity : AppCompatActivity() {
                         bufferingSinceMs = 0L
                     }
                 }
+                VlcMediaPlayer.Event.Vout -> runOnUiThread {
+                    if (vlcPlayer !== mp) return@runOnUiThread
+                    videoVoutCount = event.voutCount
+                    if (event.voutCount > 0) {
+                        blackScreenCheckJob?.cancel()
+                        syncPlayerVideoSurface(mp)
+                    }
+                }
                 VlcMediaPlayer.Event.Playing -> runOnUiThread {
                     if (vlcPlayer !== mp) return@runOnUiThread
                     reconnectAttempts = 0
@@ -1910,6 +1926,8 @@ class PlayerActivity : AppCompatActivity() {
                     MotionUtils.fadeOutSoft(binding.bufferingOverlay, 160L)
                     hidePauseInfoOverlay()
                     updatePlayPauseIcons(true)
+                    syncPlayerVideoSurface(mp)
+                    scheduleBlackScreenWatchdog(mp)
                     applyPreferredAudioAndSubtitles(mp, isLive)
                     if (!isLive) {
                         binding.root.postDelayed({ if (vlcPlayer === mp) applyPreferredAudioAndSubtitles(mp, false) }, 700L)
@@ -2119,18 +2137,68 @@ class PlayerActivity : AppCompatActivity() {
         }
     }
 
+    private fun syncPlayerVideoSurface(mp: VlcMediaPlayer) {
+        binding.vlcVideoLayout.post {
+            if (vlcPlayer !== mp || isFinishing || isDestroyed) return@post
+            try {
+                val w = binding.vlcVideoLayout.width
+                val h = binding.vlcVideoLayout.height
+                if (w > 0 && h > 0) {
+                    mp.vlcVout.setWindowSize(w, h)
+                }
+                mp.updateVideoSurfaces()
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun scheduleBlackScreenWatchdog(mp: VlcMediaPlayer) {
+        if (prefs.isSoftwareVideoDecoder() || forceSoftwareForSession || autoSwFallbackTried) return
+        blackScreenCheckJob?.cancel()
+        blackScreenCheckJob = lifecycleScope.launch {
+            delay(2800L)
+            if (vlcPlayer !== mp || isFinishing || isDestroyed) return@launch
+            val playingNow = try { mp.isPlaying } catch (_: Throwable) { false }
+            val hasTimeProgress = (try { mp.time } catch (_: Throwable) { 0L }) > 500L || lastObservedMediaTimeMs > 500L
+            val currentVt = try { mp.currentVideoTrack } catch (_: Throwable) { null }
+            val missingVideo = videoVoutCount == 0 || (currentVt == null && hasTimeProgress)
+            if (playingNow && hasTimeProgress && missingVideo) {
+                autoSwFallbackTried = true
+                forceSoftwareForSession = true
+                val resumeAt = try { mp.time } catch (_: Throwable) { 0L }
+                if (resumeAt > 2000L && streamType != StreamType.LIVE) {
+                    pendingResumePosMs = resumeAt
+                }
+                binding.tvTechBadge.text = "LibVLC • SW (Auto)"
+                AppToast.show(this@PlayerActivity, "🎬 Ajustando imagem automaticamente (SW)...", longDuration = false)
+                try {
+                    mp.detachViews()
+                    mp.attachViews(binding.vlcVideoLayout, null, true, false)
+                } catch (_: Throwable) {
+                }
+                playUrlInVlc(activeUrl())
+            }
+        }
+    }
+
     private fun playUrlInVlc(url: String) {
         val vlc = libVlc ?: return
         val mp = vlcPlayer ?: return
         val isLive = streamType == StreamType.LIVE && !isCatchupPlayback
+        val useSw = prefs.isSoftwareVideoDecoder() || forceSoftwareForSession
         val baseCacheMs = (application as StreamXApp).getCacheMs(isLive)
         val cacheMs = (baseCacheMs + sessionBufferBoostMs).coerceAtMost(if (isLive) 15000 else 20000)
+        videoVoutCount = 0
+        blackScreenCheckJob?.cancel()
         lastVlcProgressMs = System.currentTimeMillis()
         bufferingSinceMs = System.currentTimeMillis()
         mp.stop()
         val vodAudioMode = prefs.getVodAudioOutputMode()
         val media = Media(vlc, Uri.parse(url)).apply {
-            setHWDecoderEnabled(!prefs.isSoftwareVideoDecoder(), false)
+            setHWDecoderEnabled(!useSw, false)
+            if (useSw) {
+                addOption(":codec=avcodec,all")
+            }
             if (!isLive && vodAudioMode == 3) {
                 addOption(":spdif")
             } else {
@@ -2141,7 +2209,9 @@ class PlayerActivity : AppCompatActivity() {
             addOption(":live-caching=$cacheMs")
             addOption(":file-caching=$cacheMs")
             addOption(":http-reconnect")
-            addOption(":http-continuous")
+            if (isLive) {
+                addOption(":http-continuous")
+            }
             addOption(":prefetch-read-size=65536")
             addOption(":http-user-agent=VLC/3.0.20 LibVLC/3.0.20")
         }
@@ -2266,6 +2336,7 @@ class PlayerActivity : AppCompatActivity() {
         vodProgressJob?.cancel()
         reconnectJob?.cancel()
         freezeWatchdogJob?.cancel()
+        blackScreenCheckJob?.cancel()
         scrubCommitJob?.cancel()
         zapTuneJob?.cancel()
         pauseInfoJob?.cancel()
@@ -2406,7 +2477,7 @@ class PlayerActivity : AppCompatActivity() {
                     } else "-"
                     val codec = vt?.codec?.ifBlank { "-" } ?: "-"
                     val bitrate = if (vt != null && vt.bitrate > 0) "${vt.bitrate / 1000} kbps" else "-"
-                    val dec = if (prefs.isSoftwareVideoDecoder()) "Software (SW)" else "Hardware (HW)"
+                    val dec = if (prefs.isSoftwareVideoDecoder() || forceSoftwareForSession) "Software (SW)" else "Hardware (HW)"
                     val proto = when {
                         streamType != StreamType.LIVE -> "VOD / Série"
                         isCurrentlyUsingHls() -> "HLS (.m3u8)"
