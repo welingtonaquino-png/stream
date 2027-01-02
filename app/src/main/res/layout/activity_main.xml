@@ -891,6 +891,21 @@
                     android:textStyle="bold" />
 
                 <TextView
+                    android:id="@+id/tvMiniFsIcon"
+                    android:layout_width="34dp"
+                    android:layout_height="34dp"
+                    android:layout_gravity="top|end"
+                    android:layout_margin="8dp"
+                    android:background="#AA0C0D0F"
+                    android:clickable="true"
+                    android:focusable="false"
+                    android:gravity="center"
+                    android:text="⛶"
+                    android:textColor="#FFFFFF"
+                    android:textSize="16sp"
+                    android:visibility="gone" />
+
+                <TextView
                     android:id="@+id/tvMiniHint"
                     android:layout_width="match_parent"
                     android:layout_height="match_parent"
@@ -902,7 +917,7 @@ ou 2x para Tela Cheia"
                     android:textColor="@color/text_secondary"
                     android:textSize="12sp" />
 
-                <!-- Translucent Left Mini-Guide Drawer over Live Video (Press Left in Fullscreen) -->
+                <!-- Translucent Left Mini-Guide Drawer over Live Video (SKY 1-col / UniTV 2-col) -->
                 <LinearLayout
                     android:id="@+id/miniSideGuide"
                     android:layout_width="300dp"
@@ -912,63 +927,136 @@ ou 2x para Tela Cheia"
                     android:layout_marginTop="14dp"
                     android:layout_marginBottom="126dp"
                     android:background="@drawable/bg_sky_glass_panel"
-                    android:orientation="vertical"
+                    android:orientation="horizontal"
                     android:padding="10dp"
                     android:visibility="gone">
 
+                    <!-- UniTV Mode Column 1: Live Categories List -->
                     <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="34dp"
-                        android:layout_marginBottom="6dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
+                        android:id="@+id/uniTvSideCatsColumn"
+                        android:layout_width="185dp"
+                        android:layout_height="match_parent"
+                        android:background="#CC000000"
+                        android:orientation="vertical"
+                        android:visibility="gone">
 
                         <TextView
-                            android:id="@+id/btnSideCatPrev"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
-                            android:background="@drawable/bg_osd_button"
-                            android:clickable="true"
-                            android:focusable="false"
-                            android:gravity="center"
-                            android:text="◀"
-                            android:textColor="@color/sky_cyan"
-                            android:textSize="12sp" />
-
-                        <TextView
-                            android:id="@+id/tvSideGuideCat"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:ellipsize="end"
-                            android:gravity="center"
-                            android:maxLines="1"
-                            android:paddingHorizontal="6dp"
-                            android:text="TODOS OS CANAIS"
-                            android:textColor="@color/text_primary"
+                            android:layout_width="match_parent"
+                            android:layout_height="46dp"
+                            android:gravity="center_vertical"
+                            android:paddingHorizontal="14dp"
+                            android:text="CATEGORIAS"
+                            android:textColor="#C4C4C4"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
-                        <TextView
-                            android:id="@+id/btnSideCatNext"
-                            android:layout_width="30dp"
-                            android:layout_height="30dp"
-                            android:background="@drawable/bg_osd_button"
-                            android:clickable="true"
-                            android:focusable="false"
-                            android:gravity="center"
-                            android:text="▶"
-                            android:textColor="@color/sky_cyan"
-                            android:textSize="12sp" />
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="#44FFFFFF" />
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvMiniSideCats"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
+                            android:clipToPadding="false"
+                            android:nextFocusRight="@+id/rvMiniSideGuide" />
                     </LinearLayout>
 
-                    <androidx.recyclerview.widget.RecyclerView
-                        android:id="@+id/rvMiniSideGuide"
-                        android:layout_width="match_parent"
-                        android:layout_height="0dp"
+                    <!-- Column 2 (or sole column in SKY mode): Channel List -->
+                    <LinearLayout
+                        android:id="@+id/miniSideChannelsColumn"
+                        android:layout_width="0dp"
+                        android:layout_height="match_parent"
                         android:layout_weight="1"
-                        android:clipToPadding="false"
-                        android:nextFocusUp="@id/rvMiniSideGuide" />
+                        android:orientation="vertical">
+
+                        <LinearLayout
+                            android:id="@+id/miniSideHeaderRow"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginBottom="4dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:paddingHorizontal="6dp">
+
+                            <TextView
+                                android:id="@+id/btnSideCatPrev"
+                                android:layout_width="30dp"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_osd_button"
+                                android:clickable="true"
+                                android:focusable="false"
+                                android:gravity="center"
+                                android:text="◀"
+                                android:textColor="@color/sky_cyan"
+                                android:textSize="12sp" />
+
+                            <TextView
+                                android:id="@+id/tvSideGuideCat"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:ellipsize="end"
+                                android:gravity="center"
+                                android:maxLines="1"
+                                android:paddingHorizontal="6dp"
+                                android:text="TODOS OS CANAIS"
+                                android:textColor="@color/text_primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnSideCatNext"
+                                android:layout_width="30dp"
+                                android:layout_height="30dp"
+                                android:background="@drawable/bg_osd_button"
+                                android:clickable="true"
+                                android:focusable="false"
+                                android:gravity="center"
+                                android:text="▶"
+                                android:textColor="@color/sky_cyan"
+                                android:textSize="12sp" />
+                        </LinearLayout>
+
+                        <View
+                            android:id="@+id/uniTvSideTopDivider"
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:background="#44FFFFFF"
+                            android:visibility="gone" />
+
+                        <androidx.recyclerview.widget.RecyclerView
+                            android:id="@+id/rvMiniSideGuide"
+                            android:layout_width="match_parent"
+                            android:layout_height="0dp"
+                            android:layout_weight="1"
+                            android:clipToPadding="false"
+                            android:nextFocusUp="@id/rvMiniSideGuide" />
+
+                        <LinearLayout
+                            android:id="@+id/uniTvSideGuideFooter"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
+
+                            <View
+                                android:layout_width="match_parent"
+                                android:layout_height="1dp"
+                                android:background="#44FFFFFF" />
+
+                            <TextView
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:paddingHorizontal="12dp"
+                                android:paddingVertical="8dp"
+                                android:text="◀ Categorias  •  Segure OK: Favoritar  •  Voltar: Fechar"
+                                android:textColor="#858D94"
+                                android:textSize="10.5sp" />
+                        </LinearLayout>
+                    </LinearLayout>
                 </LinearLayout>
 
                 <!-- SKY-Style Bottom Translucent Info Banner (Instant Fullscreen) -->

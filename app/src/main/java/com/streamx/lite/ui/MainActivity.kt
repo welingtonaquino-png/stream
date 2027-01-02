@@ -806,7 +806,8 @@ class MainActivity : AppCompatActivity() {
         val showQuality = !vm.favoritesMode && !vm.continueMode && vm.currentType == StreamType.LIVE
         binding.btnQualityFilter.visibility = View.GONE
         binding.btnQualityFilter.text = qualityFilterShortLabel(prefs.getLiveQualityFilter())
-        binding.liveQualityChipsBar.visibility = if (showQuality && !vm.guideMode) View.VISIBLE else View.GONE
+        binding.liveQualityChipsBar.visibility = if (showQuality && !vm.guideMode && !uniTvLiveSplit) View.VISIBLE else View.GONE
+        binding.tvMiniFsIcon.visibility = if (uniTvLiveSplit && !liveController.isInstantFullscreen) View.VISIBLE else View.GONE
         syncLiveQualityChips(prefs.getLiveQualityFilter())
         binding.btnSort.text = if (prefs.isSortAlphabetical()) "Ordem: A–Z" else "Ordem: Padrão"
         if (!gridMode || vm.continueMode) {
@@ -858,7 +859,9 @@ class MainActivity : AppCompatActivity() {
 
         binding.streamsContainer.setBackgroundColor(bg)
         binding.timelineHeaderRow.setBackgroundColor(header)
-        binding.previewInfoContainer.setBackgroundColor(header)
+        val isUniTv = prefs.getUiLayoutMode() == 1 || prefs.getAppTheme() == ThemeUtils.THEME_UNITV
+        binding.previewInfoContainer.setBackgroundColor(if (isUniTv) android.graphics.Color.parseColor("#CC0C0D0F") else header)
+        binding.tvPreviewNowTitle.setTextColor(if (isUniTv) android.graphics.Color.parseColor("#E51923") else accent)
         binding.tvFooterHints.setBackgroundColor(header)
         binding.syncBanner.setBackgroundColor(surface)
         binding.searchSuggestionsScroll.setBackgroundColor(header)
@@ -1162,6 +1165,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupActions() {
+        binding.tvMiniFsIcon.setOnClickListener {
+            val ch = liveController.previewChannel ?: liveController.focusedChannel
+            if (ch != null && ch.type == StreamType.LIVE) {
+                liveController.openLiveChannelFullscreen(ch)
+            }
+        }
         binding.tvUniTvListTitle.setOnClickListener {
             binding.btnMobileCategory.performClick()
         }

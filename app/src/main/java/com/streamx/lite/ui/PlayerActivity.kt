@@ -1206,20 +1206,46 @@ class PlayerActivity : AppCompatActivity() {
         MotionUtils.slideInFromLeft(binding.drawerPanel)
 
         lifecycleScope.launch {
-            val channels = withContext(Dispatchers.IO) {
-                db.getStreamsPaged(
+            val (resolvedCatName, channels) = withContext(Dispatchers.IO) {
+                if (currentStreamId.isNotBlank()) {
+                    val activeItem = db.getStreamById(currentStreamId, StreamType.LIVE)
+                    val realCatId = activeItem?.categoryId.orEmpty()
+                    if (realCatId.isNotBlank() && (categoryId.isBlank() || categoryId == "ALL" || categoryId != realCatId)) {
+                        categoryId = realCatId
+                        val catObj = db.getCategories(StreamType.LIVE).firstOrNull { it.id == realCatId }
+                        if (catObj != null) categoryName = catObj.name
+                    }
+                }
+                val filtered = db.getStreamsPaged(
                     type = StreamType.LIVE,
                     categoryId = categoryId,
                     query = "",
                     favoritesOnly = false,
                     hideBlocked = hideBlocked,
-                    limit = 1000,
+                    limit = 2000,
                     offset = 0,
                     preferredAffiliates = prefs.getAllPreferredAffiliates(),
                     qualityFilter = prefs.getLiveQualityFilter()
                 )
+                val finalList = if (currentStreamId.isNotBlank() && filtered.none { it.streamId == currentStreamId } && prefs.getLiveQualityFilter() != 0) {
+                    val unfiltered = db.getStreamsPaged(
+                        type = StreamType.LIVE,
+                        categoryId = categoryId,
+                        query = "",
+                        favoritesOnly = false,
+                        hideBlocked = hideBlocked,
+                        limit = 2000,
+                        offset = 0,
+                        preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                        qualityFilter = 0
+                    )
+                    if (unfiltered.any { it.streamId == currentStreamId }) unfiltered else filtered
+                } else {
+                    filtered
+                }
+                categoryName to finalList
             }
-            binding.tvDrawerHeader.text = "${categoryName.uppercase()} • ${channels.size} CANAIS"
+            binding.tvDrawerHeader.text = "${resolvedCatName.uppercase()} • ${channels.size} CANAIS"
             binding.rvQuickChannels.adapter = QuickChannelAdapter(
                 scope = lifecycleScope,
                 repo = repo,
@@ -1246,10 +1272,14 @@ class PlayerActivity : AppCompatActivity() {
             val lm = binding.rvQuickChannels.layoutManager as? LinearLayoutManager
             val offset = (binding.rvQuickChannels.height / 3).coerceAtLeast(80)
             lm?.scrollToPositionWithOffset(activePos, offset)
-            binding.rvQuickChannels.post {
-                val vh = binding.rvQuickChannels.findViewHolderForAdapterPosition(activePos)
-                if (vh != null) vh.itemView.requestFocus() else binding.rvQuickChannels.requestFocus()
+            val focusActive = {
+                if (binding.drawerPanel.visibility == View.VISIBLE) {
+                    val vh = binding.rvQuickChannels.findViewHolderForAdapterPosition(activePos)
+                    if (vh != null) vh.itemView.requestFocus() else binding.rvQuickChannels.requestFocus()
+                }
             }
+            binding.rvQuickChannels.post { focusActive() }
+            binding.rvQuickChannels.postDelayed({ focusActive() }, 90L)
         }
     }
 

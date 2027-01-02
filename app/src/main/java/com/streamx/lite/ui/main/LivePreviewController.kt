@@ -95,8 +95,10 @@ class LivePreviewController(
     var fsExitedAtMs: Long = 0L
     private var suppressNextCenterUp = false
     private var sideGuideCatIndex = 0
+    private var sideGuideCats: List<CategoryItem> = emptyList()
     private var sideGuideLoadJob: Job? = null
     private var miniSideGuideAdapter: QuickChannelAdapter? = null
+    private var miniSideCatsAdapter: SideGuideCategoryAdapter? = null
     private var fsOsdHideJob: Job? = null
     private var fsZapJob: Job? = null
     private var focusUpdateJob: Job? = null
@@ -367,11 +369,9 @@ class LivePreviewController(
             val h = bottom - top
             val changed = w != (oldRight - oldLeft) || h != (oldBottom - oldTop)
             if (changed && isInstantFullscreen == expectFullscreen && matchesExpectedSize(w, h)) {
-                val shouldReattach = !didReattach
-                didReattach = true
                 v.post {
                     if (isInstantFullscreen == expectFullscreen) {
-                        applyMiniSurfaceSize(v.width, v.height, reattach = shouldReattach)
+                        applyMiniSurfaceSize(v.width, v.height, reattach = false)
                     }
                 }
             }
@@ -384,21 +384,27 @@ class LivePreviewController(
         binding.miniPlayerView.requestLayout()
 
         surfaceResyncJob = activity.lifecycleScope.launch {
-            delay(140L)
+            delay(120L)
             if (isInstantFullscreen != expectFullscreen) return@launch
             val w1 = binding.miniPlayerView.width
             val h1 = binding.miniPlayerView.height
             if (w1 > 0 && h1 > 0) {
-                val shouldReattach = !didReattach
-                didReattach = true
-                applyMiniSurfaceSize(w1, h1, reattach = shouldReattach)
+                applyMiniSurfaceSize(w1, h1, reattach = false)
             }
-            delay(280L)
+            delay(220L)
             if (isInstantFullscreen != expectFullscreen) return@launch
             val w2 = binding.miniPlayerView.width
             val h2 = binding.miniPlayerView.height
             if (w2 > 0 && h2 > 0) {
-                applyMiniSurfaceSize(w2, h2, reattach = false)
+                // Only reattach when entering fullscreen AND the inner SurfaceView actually got stuck small
+                val stuckSmall = if (expectFullscreen && !didReattach) {
+                    val child = binding.miniPlayerView.getChildAt(0)
+                    child != null && child.width > 0 && child.width < (w2 * 0.85f).toInt()
+                } else {
+                    false
+                }
+                if (stuckSmall) didReattach = true
+                applyMiniSurfaceSize(w2, h2, reattach = stuckSmall)
             }
             surfaceLayoutListener?.let { binding.miniPlayerView.removeOnLayoutChangeListener(it) }
             surfaceLayoutListener = null
@@ -476,12 +482,20 @@ class LivePreviewController(
         }
 
         if (binding.miniSideGuide.visibility == View.VISIBLE) {
+            val uniTvMode = prefs.getUiLayoutMode() == 1 && !DeviceUtils.isCompactMobile(activity)
+            val focusInCats = binding.rvMiniSideCats.hasFocus()
             when (event.keyCode) {
                 KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN -> {
-                    miniSideGuideAdapter?.notifyKeyScroll()
+                    if (!focusInCats) miniSideGuideAdapter?.notifyKeyScroll()
                 }
                 KeyEvent.KEYCODE_DPAD_RIGHT -> {
-                    if (activity.currentFocus?.id != binding.btnSideCatPrev.id &&
+                    if (uniTvMode) {
+                        if (focusInCats) {
+                            binding.rvMiniSideGuide.requestFocus()
+                            return true
+                        }
+                        return true
+                    } else if (activity.currentFocus?.id != binding.btnSideCatPrev.id &&
                         activity.currentFocus?.id != binding.btnSideCatNext.id
                     ) {
                         cycleSideGuideCategory(+1)
@@ -489,7 +503,13 @@ class LivePreviewController(
                     }
                 }
                 KeyEvent.KEYCODE_DPAD_LEFT -> {
-                    if (activity.currentFocus?.id != binding.btnSideCatPrev.id &&
+                    if (uniTvMode) {
+                        if (!focusInCats) {
+                            focusSideGuideCategoryRow(sideGuideCatIndex)
+                            return true
+                        }
+                        return true
+                    } else if (activity.currentFocus?.id != binding.btnSideCatPrev.id &&
                         activity.currentFocus?.id != binding.btnSideCatNext.id
                     ) {
                         cycleSideGuideCategory(-1)
@@ -621,6 +641,8 @@ class LivePreviewController(
                 }
             }
         }
+        binding.tvMiniFsIcon.visibility = View.GONE
+        applyFullscreenOsdStyle()
         showFsOsdTemporarily()
         scheduleMiniSurfaceResync(expectFullscreen = true)
     }
@@ -702,15 +724,136 @@ class LivePreviewController(
     }
 
     fun openMiniSideGuide() {
-        val liveCats = host.getCurrentCategories().filter { it.type == StreamType.LIVE || it.id == "ALL" }
-        val activeCatIdx = liveCats.indexOfFirst { it.id == host.getSelectedCategoryId() }.coerceAtLeast(0)
-        sideGuideCatIndex = activeCatIdx
         binding.miniSideGuide.visibility = View.VISIBLE
-        loadMiniSideGuideCategory(
-            catId = liveCats.getOrNull(sideGuideCatIndex)?.id ?: "ALL",
-            catName = liveCats.getOrNull(sideGuideCatIndex)?.name ?: "Todos os Canais",
-            debounceMs = 0L
-        )
+        sideGuideLoadJob?.cancel()
+        miniSideGuideAdapter?.cancelPendingLoads()
+        val channelCatId = previewChannel?.categoryId.orEmpty()
+        val selectedCatId = host.getSelectedCategoryId()
+        val hostLiveCats = host.getCurrentCategories().filter { it.type == StreamType.LIVE || it.id == "ALL" }
+
+        applySideGuideStyle()
+        fun pickCategoryAndLoad(cats: List<CategoryItem>) {
+            sideGuideCats = cats
+            val byChannel = if (channelCatId.isNotBlank()) cats.indexOfFirst { it.id == channelCatId } else -1
+            val bySelected = if (selectedCatId.isNotBlank()) cats.indexOfFirst { it.id == selectedCatId } else -1
+            sideGuideCatIndex = when {
+                byChannel >= 0 -> byChannel
+                bySelected >= 0 -> bySelected
+                else -> 0
+            }
+            bindSideGuideCategories(cats, sideGuideCatIndex)
+            val chosen = cats.getOrNull(sideGuideCatIndex)
+            loadMiniSideGuideCategory(
+                catId = chosen?.id ?: channelCatId.ifBlank { "ALL" },
+                catName = chosen?.name ?: "Todos os Canais",
+                debounceMs = 0L
+            )
+        }
+
+        val needsDbCats = hostLiveCats.isEmpty() ||
+            (channelCatId.isNotBlank() && hostLiveCats.none { it.id == channelCatId })
+        if (needsDbCats) {
+            sideGuideLoadJob = activity.lifecycleScope.launch {
+                val dbCats = withContext(Dispatchers.IO) {
+                    val raw = dbProvider().getCategories(StreamType.LIVE)
+                    val visible = if (host.shouldHideBlocked()) raw.filterNot { it.isLocked } else raw
+                    listOf(CategoryItem("ALL", "Todos os Canais", StreamType.LIVE, 0, false)) + visible
+                }
+                if (binding.miniSideGuide.visibility != View.VISIBLE) return@launch
+                pickCategoryAndLoad(dbCats)
+            }
+        } else {
+            pickCategoryAndLoad(hostLiveCats)
+        }
+    }
+
+    private fun applyFullscreenOsdStyle() {
+        val uniTvMode = prefs.getUiLayoutMode() == 1 && !DeviceUtils.isCompactMobile(activity)
+        val lp = binding.miniFullscreenOsd.layoutParams as? FrameLayout.LayoutParams
+        if (uniTvMode) {
+            lp?.setMargins(0, 0, 0, 0)
+            binding.miniFullscreenOsd.layoutParams = lp
+            binding.miniFullscreenOsd.setBackgroundColor(Color.parseColor("#E60C0D0F"))
+            binding.tvFsEpgNow.setTextColor(Color.parseColor("#E51923"))
+            binding.tvFsChannelName.setTextColor(Color.parseColor("#F5F5F5"))
+        } else {
+            val mh = dpToPx(18)
+            val mb = dpToPx(14)
+            lp?.setMargins(mh, 0, mh, mb)
+            binding.miniFullscreenOsd.layoutParams = lp
+            binding.miniFullscreenOsd.setBackgroundResource(R.drawable.bg_sky_banner)
+            binding.tvFsEpgNow.setTextColor(ThemeUtils.accentColor(activity))
+        }
+    }
+
+    private fun applySideGuideStyle() {
+        val uniTvMode = prefs.getUiLayoutMode() == 1 && !DeviceUtils.isCompactMobile(activity)
+        val lp = binding.miniSideGuide.layoutParams as? FrameLayout.LayoutParams
+        if (uniTvMode) {
+            lp?.width = dpToPx(525)
+            lp?.height = ViewGroup.LayoutParams.MATCH_PARENT
+            lp?.setMargins(0, 0, 0, 0)
+            binding.miniSideGuide.layoutParams = lp
+            binding.miniSideGuide.setPadding(0, 0, 0, 0)
+            binding.miniSideGuide.setBackgroundColor(Color.parseColor("#CC090C1C"))
+            binding.uniTvSideCatsColumn.visibility = View.VISIBLE
+            binding.uniTvSideTopDivider.visibility = View.VISIBLE
+            binding.uniTvSideGuideFooter.visibility = View.VISIBLE
+            binding.btnSideCatPrev.visibility = View.GONE
+            binding.btnSideCatNext.visibility = View.GONE
+            binding.tvSideGuideCat.gravity = Gravity.START or Gravity.CENTER_VERTICAL
+            binding.tvSideGuideCat.setTextColor(Color.parseColor("#C4C4C4"))
+            binding.rvMiniSideGuide.nextFocusLeftId = R.id.rvMiniSideCats
+        } else {
+            lp?.width = dpToPx(300)
+            lp?.height = ViewGroup.LayoutParams.MATCH_PARENT
+            lp?.setMargins(dpToPx(14), dpToPx(14), 0, dpToPx(126))
+            binding.miniSideGuide.layoutParams = lp
+            val pad = dpToPx(10)
+            binding.miniSideGuide.setPadding(pad, pad, pad, pad)
+            binding.miniSideGuide.setBackgroundResource(R.drawable.bg_sky_glass_panel)
+            binding.uniTvSideCatsColumn.visibility = View.GONE
+            binding.uniTvSideTopDivider.visibility = View.GONE
+            binding.uniTvSideGuideFooter.visibility = View.GONE
+            binding.btnSideCatPrev.visibility = View.VISIBLE
+            binding.btnSideCatNext.visibility = View.VISIBLE
+            binding.tvSideGuideCat.gravity = Gravity.CENTER
+            binding.tvSideGuideCat.setTextColor(ThemeUtils.accentColor(activity))
+            binding.rvMiniSideGuide.nextFocusLeftId = View.NO_ID
+        }
+    }
+
+    private fun bindSideGuideCategories(cats: List<CategoryItem>, selectedIdx: Int) {
+        if (prefs.getUiLayoutMode() != 1 || DeviceUtils.isCompactMobile(activity)) return
+        if (binding.rvMiniSideCats.layoutManager == null) {
+            binding.rvMiniSideCats.layoutManager = LinearLayoutManager(activity)
+        }
+        val existing = miniSideCatsAdapter
+        if (existing == null) {
+            val adapter = SideGuideCategoryAdapter(cats, selectedIdx) { idx, cat ->
+                if (sideGuideCatIndex != idx) {
+                    sideGuideCatIndex = idx
+                    miniSideCatsAdapter?.setSelectedIndex(idx)
+                    loadMiniSideGuideCategory(cat.id, cat.name, debounceMs = 120L, focusChannels = false)
+                }
+            }
+            miniSideCatsAdapter = adapter
+            binding.rvMiniSideCats.adapter = adapter
+        } else {
+            existing.update(cats, selectedIdx)
+        }
+        (binding.rvMiniSideCats.layoutManager as? LinearLayoutManager)
+            ?.scrollToPositionWithOffset(selectedIdx.coerceAtLeast(0), dpToPx(80))
+    }
+
+    private fun focusSideGuideCategoryRow(idx: Int) {
+        val safeIdx = idx.coerceIn(0, (sideGuideCats.size - 1).coerceAtLeast(0))
+        val lm = binding.rvMiniSideCats.layoutManager as? LinearLayoutManager
+        lm?.scrollToPositionWithOffset(safeIdx, dpToPx(80))
+        binding.rvMiniSideCats.post {
+            val vh = binding.rvMiniSideCats.findViewHolderForAdapterPosition(safeIdx)
+            if (vh != null) vh.itemView.requestFocus() else binding.rvMiniSideCats.requestFocus()
+        }
     }
 
     fun closeMiniSideGuide() {
@@ -720,28 +863,42 @@ class LivePreviewController(
     }
 
     fun cycleSideGuideCategory(delta: Int) {
-        val liveCats = host.getCurrentCategories().filter { it.type == StreamType.LIVE || it.id == "ALL" }
+        val liveCats = sideGuideCats.ifEmpty {
+            host.getCurrentCategories().filter { it.type == StreamType.LIVE || it.id == "ALL" }
+        }
         if (liveCats.isEmpty()) return
+        sideGuideCats = liveCats
         sideGuideCatIndex = (sideGuideCatIndex + delta + liveCats.size) % liveCats.size
         val cat = liveCats[sideGuideCatIndex]
         loadMiniSideGuideCategory(cat.id, cat.name, debounceMs = 150L)
     }
 
-    private fun loadMiniSideGuideCategory(catId: String, catName: String, debounceMs: Long = 0L) {
-        binding.tvSideGuideCat.text = catName.uppercase()
+    private fun loadMiniSideGuideCategory(catId: String, catName: String, debounceMs: Long = 0L, focusChannels: Boolean = true) {
+        val uniTvMode = prefs.getUiLayoutMode() == 1 && !DeviceUtils.isCompactMobile(activity)
+        binding.tvSideGuideCat.text = if (uniTvMode) "Lista de canais • $catName" else catName.uppercase()
         sideGuideLoadJob?.cancel()
         miniSideGuideAdapter?.cancelPendingLoads()
         sideGuideLoadJob = activity.lifecycleScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
+            val activeId = previewChannel?.streamId.orEmpty()
             val list = withContext(Dispatchers.IO) {
-                dbProvider().getStreamsPaged(
-                    StreamType.LIVE, catId, "", false, host.shouldHideBlocked(), 250, 0,
+                val filtered = dbProvider().getStreamsPaged(
+                    StreamType.LIVE, catId, "", false, host.shouldHideBlocked(), 2000, 0,
                     preferredAffiliates = prefs.getAllPreferredAffiliates(),
                     qualityFilter = prefs.getLiveQualityFilter()
                 )
+                if (activeId.isNotBlank() && filtered.none { it.streamId == activeId } && prefs.getLiveQualityFilter() != 0) {
+                    val unfiltered = dbProvider().getStreamsPaged(
+                        StreamType.LIVE, catId, "", false, host.shouldHideBlocked(), 2000, 0,
+                        preferredAffiliates = prefs.getAllPreferredAffiliates(),
+                        qualityFilter = 0
+                    )
+                    if (unfiltered.any { it.streamId == activeId }) unfiltered else filtered
+                } else {
+                    filtered
+                }
             }
             if (binding.miniSideGuide.visibility != View.VISIBLE) return@launch
-            val activeId = previewChannel?.streamId.orEmpty()
             val adapter = miniSideGuideAdapter
             if (adapter == null) {
                 val created = QuickChannelAdapter(
@@ -778,11 +935,22 @@ class LivePreviewController(
             }
             val idx = list.indexOfFirst { it.streamId == activeId }.coerceAtLeast(0)
             val lm = binding.rvMiniSideGuide.layoutManager as? LinearLayoutManager
-            lm?.scrollToPositionWithOffset(idx, 100)
-            binding.rvMiniSideGuide.post {
+            val offset = (binding.rvMiniSideGuide.height / 3).coerceAtLeast(100)
+            lm?.scrollToPositionWithOffset(idx, offset)
+            val focusActiveItem = {
                 if (binding.miniSideGuide.visibility == View.VISIBLE) {
-                    binding.rvMiniSideGuide.findViewHolderForAdapterPosition(idx)?.itemView?.requestFocus()
+                    val vh = binding.rvMiniSideGuide.findViewHolderForAdapterPosition(idx)
+                    if (vh != null) {
+                        vh.itemView.requestFocus()
+                    } else {
+                        lm?.scrollToPositionWithOffset(idx, offset)
+                        binding.rvMiniSideGuide.requestFocus()
+                    }
                 }
+            }
+            if (focusChannels) {
+                binding.rvMiniSideGuide.post { focusActiveItem() }
+                binding.rvMiniSideGuide.postDelayed({ focusActiveItem() }, 90L)
             }
         }
     }
@@ -1282,5 +1450,82 @@ class LivePreviewController(
             .setNegativeButton("Voltar", null)
             .setOnDismissListener { if (isInstantFullscreen) hideFsOsd() }
             .show()
+    }
+
+    private class SideGuideCategoryAdapter(
+        private var items: List<CategoryItem>,
+        private var selectedIndex: Int,
+        private val onSelect: (Int, CategoryItem) -> Unit
+    ) : androidx.recyclerview.widget.RecyclerView.Adapter<SideGuideCategoryAdapter.VH>() {
+
+        class VH(val tv: TextView) : androidx.recyclerview.widget.RecyclerView.ViewHolder(tv)
+
+        fun update(newItems: List<CategoryItem>, newSelected: Int) {
+            items = newItems
+            selectedIndex = newSelected
+            notifyDataSetChanged()
+        }
+
+        fun setSelectedIndex(newSelected: Int) {
+            val prev = selectedIndex
+            selectedIndex = newSelected
+            if (prev in items.indices) notifyItemChanged(prev)
+            if (newSelected in items.indices) notifyItemChanged(newSelected)
+        }
+
+        override fun onCreateViewHolder(parent: ViewGroup, viewType: Int): VH {
+            val d = parent.resources.displayMetrics.density
+            val tv = TextView(parent.context).apply {
+                layoutParams = ViewGroup.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    (46 * d).toInt()
+                )
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding((14 * d).toInt(), 0, (10 * d).toInt(), 0)
+                maxLines = 1
+                ellipsize = TextUtils.TruncateAt.END
+                textSize = 12.5f
+                isFocusable = true
+                isClickable = true
+            }
+            return VH(tv)
+        }
+
+        override fun getItemCount(): Int = items.size
+
+        override fun onBindViewHolder(holder: VH, position: Int) {
+            val cat = items[position]
+            val isSel = position == selectedIndex
+            holder.tv.text = com.streamx.lite.ui.CategoryAdapter.cleanCategoryDisplayName(cat.name)
+            holder.tv.typeface = if (isSel) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
+            fun applyBg(focused: Boolean) {
+                when {
+                    focused -> {
+                        holder.tv.setBackgroundColor(Color.parseColor("#C61B27"))
+                        holder.tv.setTextColor(Color.WHITE)
+                    }
+                    isSel -> {
+                        holder.tv.setBackgroundColor(Color.parseColor("#66C61B27"))
+                        holder.tv.setTextColor(Color.WHITE)
+                    }
+                    else -> {
+                        holder.tv.setBackgroundColor(Color.TRANSPARENT)
+                        holder.tv.setTextColor(Color.parseColor("#C4C4C4"))
+                    }
+                }
+            }
+            applyBg(holder.tv.hasFocus())
+            holder.tv.setOnFocusChangeListener { _, hasFocus ->
+                applyBg(hasFocus)
+                if (hasFocus) {
+                    val pos = holder.bindingAdapterPosition
+                    if (pos in items.indices) onSelect(pos, items[pos])
+                }
+            }
+            holder.tv.setOnClickListener {
+                val pos = holder.bindingAdapterPosition
+                if (pos in items.indices) onSelect(pos, items[pos])
+            }
+        }
     }
 }
